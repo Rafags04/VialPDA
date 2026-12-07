@@ -75,7 +75,7 @@ export function studentsView(model) {
       ${state.showBackupsBar ? `
         <section class="form-section backups-drawer">
           <div class="section-bar">
-            <span>COPIAS DE SEGURIDAD (BASE DE DATOS SQLITE DEL SERVIDOR)</span>
+            <span>COPIAS DE SEGURIDAD (BASE DE DATOS DEL SERVIDOR)</span>
             <button type="button" class="bar-toggle-btn" data-action="toggle-backups">Cerrar</button>
           </div>
           <div class="backup-bar">

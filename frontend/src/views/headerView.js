@@ -136,7 +136,7 @@ export function headerView(model) {
   const isAdmin = state.currentUser?.role === 'admin';
   return `
     <header class="dgt-chrome no-print">
-      <div class="dgt-Masthead">
+      <div class="dgt-Masthead dgt-Masthead-home">
         <div class="dgt-brand">
           <span class="dgt-plate">B</span>
           <div class="dgt-context-title">
@@ -144,6 +144,9 @@ export function headerView(model) {
             <strong>REGISTRO DE ALUMNOS</strong>
           </div>
         </div>
+        <button type="button" class="dgt-save-btn dgt-home-cta" data-action="toggle-new-student">
+          ${state.showNewStudentForm ? 'Cerrar alta' : '+ Nuevo'}
+        </button>
         <div class="dgt-head-actions">
           <button type="button" class="dgt-head-link ${state.showBackupsBar ? 'is-active' : ''}" data-action="toggle-backups">
             Copias ${state.showBackupsBar ? '▴' : '▾'}
@@ -151,10 +154,7 @@ export function headerView(model) {
           <button type="button" class="dgt-head-link" data-action="open-users" title="${isAdmin ? 'Gestionar usuarios autorizados' : 'Cambiar mi contraseña'}">
             ${isAdmin ? 'Accesos' : 'Clave'}
           </button>
-          <button type="button" class="dgt-head-link hide-xs" data-action="logout" title="Cerrar sesión">Salir</button>
-          <button type="button" class="dgt-save-btn" data-action="toggle-new-student">
-            ${state.showNewStudentForm ? 'Cerrar alta' : '+ Nuevo'}
-          </button>
+          <button type="button" class="dgt-head-link" data-action="logout" title="Cerrar sesión">Salir</button>
         </div>
       </div>
     </header>

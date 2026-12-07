@@ -134,15 +134,15 @@ export function usersView(model) {
               const isEditingPwd = state.editingPasswordUserId === u.id;
               return `
                 <div class="users-row">
-                  <div class="mono">
+                  <div class="user-ident mono">
                     <strong>${esc(u.username)}</strong>
                     <div class="user-created-sub">Alta: ${formatDateEs(u.createdAt)}</div>
                   </div>
-                  <div>${esc(u.displayName)} ${isSelf ? '<span class="open-flag">[TÚ]</span>' : ''}</div>
-                  <div>
+                  <div class="user-display">${esc(u.displayName)} ${isSelf ? '<span class="open-flag">[TÚ]</span>' : ''}</div>
+                  <div class="user-role-cell">
                     <span class="role-tag ${u.role === 'admin' ? 'is-admin' : ''}">${u.role === 'admin' ? 'ADMIN' : 'PROFESOR'}</span>
                   </div>
-                  <div>
+                  <div class="user-status-cell">
                     <span class="verdict-tag ${u.active ? 'is-apto' : 'is-noapto'}">${u.active ? 'ACTIVO' : 'REVOCADO'}</span>
                   </div>
                   <div class="user-actions">
