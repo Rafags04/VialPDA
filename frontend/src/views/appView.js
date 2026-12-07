@@ -1,5 +1,6 @@
 import { evaluateSimulation } from '../models/rules.js';
 import { actaView } from './actaView.js';
+import { authView } from './authView.js';
 import {
   blockMatrixHtml,
   catalogTableInnerHtml,
@@ -8,9 +9,10 @@ import {
   timerButtonsHtml
 } from './examSheetView.js';
 import { headerView } from './headerView.js';
-import { alertBannerHtml, effectiveElapsed, effectiveRemaining, esc, formatClock, toastHtml } from './helpers.js';
+import { alertBannerHtml, effectiveElapsed, esc, formatClock, toastHtml } from './helpers.js';
 import { studentDetailView } from './studentDetailView.js';
 import { studentsRowsInnerHtml, studentsView } from './studentsView.js';
+import { usersView } from './usersView.js';
 
 export class AppView {
   constructor(rootElement) {
@@ -19,19 +21,29 @@ export class AppView {
   }
 
   render(model) {
-    const screen = model.state.screen;
+    const state = model.state;
+    const screen = state.screen;
     let bodyHtml = '';
 
-    if (screen === 'student-detail') bodyHtml = studentDetailView(model);
-    else if (screen === 'sheet' && model.state.current) bodyHtml = examSheetView(model);
-    else if (screen === 'acta' && model.state.current) bodyHtml = actaView(model);
-    else bodyHtml = studentsView(model);
+    if (state.authStatus !== 'authenticated' || screen === 'auth') {
+      bodyHtml = authView(model);
+    } else if (screen === 'users') {
+      bodyHtml = usersView(model);
+    } else if (screen === 'student-detail') {
+      bodyHtml = studentDetailView(model);
+    } else if (screen === 'sheet' && state.current) {
+      bodyHtml = examSheetView(model);
+    } else if (screen === 'acta' && state.current) {
+      bodyHtml = actaView(model);
+    } else {
+      bodyHtml = studentsView(model);
+    }
 
     this.root.innerHTML = `
       ${headerView(model)}
-      ${alertBannerHtml(model.state.userAlert)}
+      ${alertBannerHtml(state.userAlert)}
       ${bodyHtml}
-      <div id="status-toast">${toastHtml(model.state.toast)}</div>
+      <div id="status-toast">${toastHtml(state.toast)}</div>
     `;
   }
 
@@ -140,7 +152,9 @@ export class AppView {
       const [mode, key, variant] = node.dataset.timerDisplay.split(':');
       const timer = timers[key];
       if (!timer) return;
-      const ms = mode === 'remaining' ? effectiveRemaining(timer) : effectiveElapsed(timer);
+      const ms = mode === 'remaining'
+        ? Math.max(0, Number(timer.remainingMs ?? timer.durationMs ?? 0) - (timer.running && timer.startedAt ? Math.max(0, Date.now() - Number(timer.startedAt)) : 0))
+        : effectiveElapsed(timer);
       node.innerHTML = formatClock(ms, { showTenths: variant !== 'compact' });
       if (key === 'exam' && variant === 'compact') {
         node.classList.toggle('is-running', Boolean(timer.running));
@@ -158,7 +172,8 @@ export class AppView {
     const stBox = this.root.querySelector(`[data-timer-status="${key}"]`);
     if (stBox) {
       if (key === 'countdown') {
-        const done = effectiveRemaining(timer) <= 0 && !timer.running;
+        const rem = Math.max(0, Number(timer.remainingMs ?? timer.durationMs ?? 0) - (timer.running && timer.startedAt ? Math.max(0, Date.now() - Number(timer.startedAt)) : 0));
+        const done = rem <= 0 && !timer.running;
         stBox.textContent = timer.running ? 'ACTIVO' : done ? 'TIEMPO AGOTADO' : 'PREPARADO';
       } else {
         stBox.textContent = timer.running ? 'EN MARCHA' : effectiveElapsed(timer) > 0 ? 'PAUSADO' : 'PARADO';
@@ -177,8 +192,8 @@ export class AppView {
     if (key === 'countdown') {
       const cell = this.root.querySelector('.timer-cell-full');
       if (cell) {
-        const done = effectiveRemaining(timer) <= 0 && !timer.running;
-        cell.classList.toggle('is-expired', done);
+        const rem = Math.max(0, Number(timer.remainingMs ?? timer.durationMs ?? 0) - (timer.running && timer.startedAt ? Math.max(0, Date.now() - Number(timer.startedAt)) : 0));
+        cell.classList.toggle('is-expired', rem <= 0 && !timer.running);
       }
     }
   }

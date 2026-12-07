@@ -50,8 +50,24 @@ python app.py
 1. Terminal 1 (API y SQLite): `python app.py`
 2. Terminal 2 (Vite con proxy `/api` -> `:8080`): `npm.cmd run dev`
 
+## Seguridad y Control de Acceso
+
+La aplicación está protegida para que **nadie no autorizado** pueda acceder ni consultar datos de alumnos o exámenes:
+
+1. **Primer arranque (sin registro público):**
+   - Al entrar por primera vez sin usuarios creados, aparece la pantalla **Configuración inicial · Crear administrador** (también puedes predefinirlo con `ADMIN_USERNAME` y `ADMIN_PASSWORD` en `.env`).
+   - Una vez creado el primer administrador, `/api/auth/setup` queda bloqueado permanentemente (`403`): nadie externo puede registrarse por su cuenta.
+2. **Gestión de profesores (`Accesos`):**
+   - El administrador puede crear cuentas para cada profesor, cambiar sus contraseñas, **revocar el acceso al instante** (cierra sus sesiones abiertas inmediatamente) o eliminar cuentas.
+   - Los profesores pueden usar toda la evaluación de alumnos/exámenes y cambiar su propia contraseña, pero no gestionar cuentas ni permisos.
+3. **Protección contra ataques y red:**
+   - Sesiones en cookie `HttpOnly` + `SameSite=Lax` firmada con `SECRET_KEY` persistente (`data/.secret_key` o variable de entorno), protección **CSRF** (`X-CSRF-Token`) y **limitador de intentos de login** (`429` tras 5 fallos).
+   - Cabeceras `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` y `Cache-Control: no-store` en `/api/*`.
+   - **Filtro de red opcional (`ALLOWED_IPS`):** en `.env` (mira [.env.example](.env.example)) puedes limitar qué IPs o subredes entran, por ejemplo `ALLOWED_IPS=127.0.0.1,192.168.1.0/24,100.64.0.0/10` (Wi-Fi local + Tailscale).
+   - **Proxy HTTPS (Nginx / Caddy / Cloudflare):** configura `COOKIE_SECURE=true` y `TRUST_PROXY=1`.
+
 ## Tests y verificación
 ```powershell
 npm.cmd run check
 ```
-Ejecuta los tests unitarios de reglas/validación (`test/run-tests.mjs`), los tests de integración del backend MVC (`test/test_backend.py`) y compila `dist/`.
+Ejecuta los tests unitarios de reglas/validación (`test/run-tests.mjs`), los tests de integración y seguridad del backend MVC (`test/test_backend.py`) y compila `dist/`.

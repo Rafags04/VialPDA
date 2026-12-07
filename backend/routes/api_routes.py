@@ -1,5 +1,12 @@
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 
+from backend.controllers.auth_controller import (
+    change_password_action,
+    login_action,
+    logout_action,
+    me_action,
+    setup_admin_action,
+)
 from backend.controllers.backup_controller import export_all_action, import_backup_action
 from backend.controllers.catalog_controller import get_catalog_action
 from backend.controllers.exam_controller import (
@@ -18,13 +25,124 @@ from backend.controllers.student_controller import (
     list_students_action,
     update_student_action,
 )
+from backend.controllers.user_controller import (
+    create_user_action,
+    delete_user_action,
+    list_users_action,
+    update_user_action,
+)
+from backend.security import get_authenticated_user, verify_csrf_token
 
 api_bp = Blueprint('api', __name__, url_prefix='/api')
+
+PUBLIC_AUTH_PATHS = {
+    '/api/auth/me',
+    '/api/auth/login',
+    '/api/auth/setup',
+    '/api/auth/logout',
+}
+MUTATING_METHODS = {'POST', 'PUT', 'DELETE', 'PATCH'}
 
 
 def _json_body():
     data = request.get_json(silent=True)
     return data if data is not None else {}
+
+
+@api_bp.before_request
+def enforce_auth_and_csrf():
+    if request.method == 'OPTIONS':
+        return None
+
+    db_path = current_app.config['DB_PATH']
+    user = get_authenticated_user(db_path)
+    g.current_user = user
+
+    if request.path in PUBLIC_AUTH_PATHS:
+        # Si ya hay sesión activa, incluso en logout exigimos CSRF válido
+        if request.path == '/api/auth/logout' and user is not None:
+            if not verify_csrf_token(request.headers.get('X-CSRF-Token')):
+                return jsonify({
+                    'error': 'Token de seguridad inválido. Recarga la página.',
+                    'code': 'CSRF_INVALID',
+                }), 403
+        return None
+
+    if user is None:
+        return jsonify({
+            'error': 'Sesión requerida o revocada. Inicia sesión para continuar.',
+            'code': 'AUTH_REQUIRED',
+        }), 401
+
+    if request.method in MUTATING_METHODS:
+        if not verify_csrf_token(request.headers.get('X-CSRF-Token')):
+            return jsonify({
+                'error': 'Token de seguridad inválido. Recarga la página.',
+                'code': 'CSRF_INVALID',
+            }), 403
+
+    if request.path == '/api/users' or request.path.startswith('/api/users/'):
+        if user.get('role') != 'admin':
+            return jsonify({
+                'error': 'Acceso restringido a administradores.',
+                'code': 'ADMIN_REQUIRED',
+            }), 403
+
+    return None
+
+
+@api_bp.route('/auth/me', methods=['GET'])
+def route_auth_me():
+    body, status = me_action()
+    return jsonify(body), status
+
+
+@api_bp.route('/auth/setup', methods=['POST'])
+def route_auth_setup():
+    body, status = setup_admin_action(_json_body())
+    return jsonify(body), status
+
+
+@api_bp.route('/auth/login', methods=['POST'])
+def route_auth_login():
+    body, status = login_action(_json_body())
+    return jsonify(body), status
+
+
+@api_bp.route('/auth/logout', methods=['POST'])
+def route_auth_logout():
+    body, status = logout_action()
+    return jsonify(body), status
+
+
+@api_bp.route('/auth/change-password', methods=['POST'])
+def route_auth_change_password():
+    body, status = change_password_action(g.current_user, _json_body())
+    return jsonify(body), status
+
+
+@api_bp.route('/users', methods=['GET'])
+def route_list_users():
+    body, status = list_users_action()
+    return jsonify(body), status
+
+
+@api_bp.route('/users', methods=['POST'])
+def route_create_user():
+    body, status = create_user_action(_json_body())
+    return jsonify(body), status
+
+
+@api_bp.route('/users/<user_id>', methods=['PUT'])
+def route_update_user(user_id: str):
+    body, status = update_user_action(user_id, _json_body(), g.current_user)
+    return jsonify(body), status
+
+
+@api_bp.route('/users/<user_id>', methods=['DELETE'])
+def route_delete_user(user_id: str):
+    body, status = delete_user_action(user_id, g.current_user)
+    return jsonify(body), status
 
 
 @api_bp.route('/catalog', methods=['GET'])

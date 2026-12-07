@@ -9,7 +9,7 @@ import {
   validateCatalog,
   validateCountdownMinutes
 } from './validation.js';
-import { apiClient } from '../services/apiClient.js';
+import { apiClient, setCsrfToken } from '../services/apiClient.js';
 import { getStoredWakeLockPreference, setStoredWakeLockPreference } from '../services/deviceService.js';
 
 const DEFAULT_COUNTDOWN_MINUTES = 25;
@@ -31,6 +31,18 @@ export function normaliseText(value) {
 
 export function emptyStudentDraft() {
   return { name: '', phone: '', email: '', notes: '' };
+}
+
+export function emptyAuthForm() {
+  return { username: '', displayName: '', password: '', confirmPassword: '' };
+}
+
+export function emptyNewUserDraft() {
+  return { username: '', displayName: '', password: '', role: 'teacher' };
+}
+
+export function emptyPasswordDraft() {
+  return { currentPassword: '', newPassword: '', confirmPassword: '' };
 }
 
 export function defaultTimers() {
@@ -86,7 +98,16 @@ export function effectiveRemainingMs(timer) {
 export class AppModel {
   constructor() {
     this.state = {
-      screen: 'students', // 'students' | 'student-detail' | 'sheet' | 'acta'
+      authStatus: 'checking', // 'checking' | 'setup' | 'unauthenticated' | 'authenticated'
+      currentUser: null,
+      users: [],
+      authForm: emptyAuthForm(),
+      newUserDraft: emptyNewUserDraft(),
+      passwordDraft: emptyPasswordDraft(),
+      editingPasswordUserId: null,
+      adminResetPasswordValue: '',
+
+      screen: 'auth', // 'auth' | 'students' | 'student-detail' | 'sheet' | 'acta' | 'users'
       catalog: [],
       catalogById: new Map(),
       blocks: [],
@@ -124,27 +145,211 @@ export class AppModel {
 
   async init() {
     this.state.loading = true;
-    const catData = await apiClient.getCatalog();
-    const items = Array.isArray(catData?.items) ? catData.items : [];
-    const blocks = Array.isArray(catData?.blocks) ? catData.blocks : [];
+    const me = await apiClient.getAuthMe();
+    setCsrfToken(me?.csrfToken || '');
 
-    this.state.catalog = items;
-    this.state.blocks = blocks;
-    this.state.catalogById = new Map(items.map((item) => [item.id, item]));
-    this.state.openBlocks = new Set([blocks[0]?.bloque, blocks[2]?.bloque].filter(Boolean));
+    if (me?.needsSetup) {
+      this.state.authStatus = 'setup';
+      this.state.currentUser = null;
+      this.state.screen = 'auth';
+      this.state.loading = false;
+      return;
+    }
 
-    const catalogErrors = validateCatalog(items);
-    if (catalogErrors.length) {
-      this.setUserAlert(
-        'Catálogo con avisos',
-        `Se detectaron ${catalogErrors.length} avisos en el catálogo de faltas.`,
-        { code: 'CATALOG_WARNINGS' }
-      );
+    if (!me?.authenticated || !me?.user) {
+      this.state.authStatus = 'unauthenticated';
+      this.state.currentUser = null;
+      this.state.screen = 'auth';
+      this.state.loading = false;
+      return;
+    }
+
+    this.state.authStatus = 'authenticated';
+    this.state.currentUser = me.user;
+    await this.loadProtectedData();
+    this.state.screen = 'students';
+    this.state.loading = false;
+  }
+
+  async loadProtectedData() {
+    if (!this.state.catalog.length) {
+      const catData = await apiClient.getCatalog();
+      const items = Array.isArray(catData?.items) ? catData.items : [];
+      const blocks = Array.isArray(catData?.blocks) ? catData.blocks : [];
+
+      this.state.catalog = items;
+      this.state.blocks = blocks;
+      this.state.catalogById = new Map(items.map((item) => [item.id, item]));
+      this.state.openBlocks = new Set([blocks[0]?.bloque, blocks[2]?.bloque].filter(Boolean));
+
+      const catalogErrors = validateCatalog(items);
+      if (catalogErrors.length) {
+        this.setUserAlert(
+          'Catálogo con avisos',
+          `Se detectaron ${catalogErrors.length} avisos en el catálogo de faltas.`,
+          { code: 'CATALOG_WARNINGS' }
+        );
+      }
     }
 
     await this.refreshStudents();
+  }
+
+  _clearSensitiveMemory() {
+    this.cancelExamDebounce();
+    this.cancelStudentDebounce();
+    this.state.catalog = [];
+    this.state.catalogById = new Map();
+    this.state.blocks = [];
+    this.state.students = [];
+    this.state.selectedStudent = null;
+    this.state.studentExams = [];
+    this.state.openDraftExam = null;
+    this.state.current = null;
+    this.state.currentPersisted = false;
+    this.state.users = [];
+    this.state.openFault = null;
+    this.state.showNewStudentForm = false;
+    this.state.showBackupsBar = false;
+    this.state.showStudentEdit = false;
+    this.state.editingPasswordUserId = null;
+    this.state.adminResetPasswordValue = '';
+    this.state.studentDraft = emptyStudentDraft();
+    this.state.newUserDraft = emptyNewUserDraft();
+    this.state.passwordDraft = emptyPasswordDraft();
+  }
+
+  async setupAdmin() {
+    const form = this.state.authForm;
+    const username = String(form.username || '').trim().toLowerCase();
+    const displayName = String(form.displayName || '').trim() || username;
+    const password = String(form.password || '');
+    const confirmPassword = String(form.confirmPassword || '');
+
+    if (password !== confirmPassword) {
+      this.setUserAlert('Las contraseñas no coinciden', 'Escribe la misma contraseña en ambos campos.', { code: 'PASSWORD_MISMATCH' });
+      return false;
+    }
+
+    const res = await apiClient.setupAdmin({ username, displayName, password });
+    setCsrfToken(res?.csrfToken || '');
+    this.state.authStatus = 'authenticated';
+    this.state.currentUser = res.user;
+    this.state.authForm = emptyAuthForm();
+    await this.loadProtectedData();
     this.state.screen = 'students';
-    this.state.loading = false;
+    return true;
+  }
+
+  async login() {
+    const form = this.state.authForm;
+    const username = String(form.username || '').trim().toLowerCase();
+    const password = String(form.password || '');
+
+    if (!username || !password) {
+      this.setUserAlert('Faltan credenciales', 'Introduce usuario y contraseña.', { code: 'MISSING_CREDENTIALS' });
+      return false;
+    }
+
+    const res = await apiClient.login({ username, password });
+    setCsrfToken(res?.csrfToken || '');
+    this.state.authStatus = 'authenticated';
+    this.state.currentUser = res.user;
+    this.state.authForm = emptyAuthForm();
+    await this.loadProtectedData();
+    this.state.screen = 'students';
+    return true;
+  }
+
+  async logout() {
+    try {
+      await apiClient.logout();
+    } catch {
+      // Ignorar si ya había caducado
+    }
+    setCsrfToken('');
+    this._clearSensitiveMemory();
+    this.state.authStatus = 'unauthenticated';
+    this.state.currentUser = null;
+    this.state.authForm = emptyAuthForm();
+    this.state.screen = 'auth';
+  }
+
+  handleSessionExpired(message = '') {
+    setCsrfToken('');
+    this._clearSensitiveMemory();
+    this.state.authStatus = 'unauthenticated';
+    this.state.currentUser = null;
+    this.state.authForm = emptyAuthForm();
+    this.state.screen = 'auth';
+    if (message) {
+      this.setUserAlert('Sesión cerrada', message, { code: 'AUTH_REQUIRED' });
+    }
+  }
+
+  async openUsersScreen() {
+    this.state.passwordDraft = emptyPasswordDraft();
+    this.state.editingPasswordUserId = null;
+    this.state.adminResetPasswordValue = '';
+    if (this.state.currentUser?.role === 'admin') {
+      const res = await apiClient.listUsers();
+      this.state.users = Array.isArray(res?.users) ? res.users : [];
+    } else {
+      this.state.users = [];
+    }
+    this.state.screen = 'users';
+  }
+
+  async createUserAccount() {
+    const d = this.state.newUserDraft;
+    const res = await apiClient.createUser({
+      username: String(d.username || '').trim().toLowerCase(),
+      displayName: String(d.displayName || '').trim(),
+      password: String(d.password || ''),
+      role: d.role === 'admin' ? 'admin' : 'teacher'
+    });
+    this.state.newUserDraft = emptyNewUserDraft();
+    const listRes = await apiClient.listUsers();
+    this.state.users = Array.isArray(listRes?.users) ? listRes.users : [];
+    return res.user;
+  }
+
+  async toggleUserActive(userId) {
+    const target = this.state.users.find((u) => u.id === userId);
+    if (!target) return null;
+    const res = await apiClient.updateUser(userId, { active: !target.active });
+    const listRes = await apiClient.listUsers();
+    this.state.users = Array.isArray(listRes?.users) ? listRes.users : [];
+    return res.user;
+  }
+
+  async resetUserPassword(userId, newPassword) {
+    const res = await apiClient.updateUser(userId, { password: String(newPassword || '') });
+    this.state.editingPasswordUserId = null;
+    this.state.adminResetPasswordValue = '';
+    const listRes = await apiClient.listUsers();
+    this.state.users = Array.isArray(listRes?.users) ? listRes.users : [];
+    return res.user;
+  }
+
+  async deleteUserAccount(userId) {
+    await apiClient.deleteUser(userId);
+    const listRes = await apiClient.listUsers();
+    this.state.users = Array.isArray(listRes?.users) ? listRes.users : [];
+  }
+
+  async changeOwnPassword() {
+    const d = this.state.passwordDraft;
+    if (String(d.newPassword || '') !== String(d.confirmPassword || '')) {
+      this.setUserAlert('Las contraseñas no coinciden', 'Escribe la misma nueva contraseña en ambos campos.', { code: 'PASSWORD_MISMATCH' });
+      return false;
+    }
+    await apiClient.changeOwnPassword({
+      currentPassword: String(d.currentPassword || ''),
+      newPassword: String(d.newPassword || '')
+    });
+    this.state.passwordDraft = emptyPasswordDraft();
+    return true;
   }
 
   async refreshStudents() {
@@ -243,7 +448,6 @@ export class AppModel {
 
     const trimmedName = String(stu.name || '').trim();
     if (!trimmedName) {
-      // Mientras escribe con debounce no forzamos alerta ni sobreescribimos aún; en blur/change sí restauramos (Bug #6)
       if (!fromDebounce) {
         stu.name = this._lastValidStudentName || 'Alumno';
         this.setUserAlert('Nombre obligatorio', 'El nombre del alumno no puede quedar vacío.', { code: 'STUDENT_NAME_REQUIRED' });
@@ -260,7 +464,6 @@ export class AppModel {
     this.state.selectedStudent = res.student;
     this._lastValidStudentName = res.student.name;
 
-    // Sincronizar nombre también en la lista de exámenes visible en memoria
     this.state.studentExams.forEach((ex) => {
       ex.studentName = res.student.name;
     });
@@ -299,7 +502,6 @@ export class AppModel {
   }
 
   async startNewExamForStudent(studentId) {
-    // Si había otro examen corriendo en memoria, pausarlo y guardarlo antes
     if (this.state.current && this.state.currentPersisted && hasRunningTimers(this.state.current.timers)) {
       pauseAllTimers(this.state.current.timers);
       await this.persistCurrentExam({ immediate: true });
@@ -317,6 +519,9 @@ export class AppModel {
     this.state.selectedStudent = student;
     this._lastValidStudentName = student.name;
     this.state.current = ensureSimulationShape(emptySimulation(student), this.state.catalogById);
+    if (!this.state.current.teacher && this.state.currentUser?.displayName) {
+      this.state.current.teacher = this.state.currentUser.displayName;
+    }
     this.state.currentPersisted = false;
     this.state.query = '';
     this.state.filter = 'ALL';
@@ -335,7 +540,6 @@ export class AppModel {
     ensureSimulationShape(sim, this.state.catalogById);
 
     if (sim.status === 'finalized' && hasRunningTimers(sim.timers)) {
-      // Consistencia: si tiene cronómetros corriendo, pasa a borrador (Bug #2)
       sim.status = 'draft';
     }
 
@@ -459,7 +663,6 @@ export class AppModel {
   async openExamActa(examId) {
     const res = await apiClient.getExam(examId);
     const exam = ensureSimulationShape(res.exam, this.state.catalogById);
-    // Si el acta estaba cerrada pero por cualquier motivo llegase un timer antiguo corriendo, pausar
     if (exam.status === 'finalized' && hasRunningTimers(exam.timers)) {
       pauseAllTimers(exam.timers);
       await apiClient.finalizeExam(exam.id, { timers: exam.timers });
@@ -539,7 +742,6 @@ export class AppModel {
     if (!sim?.timers?.[key]) return null;
     const timer = sim.timers[key];
     if (running && !timer.running) {
-      // Si se edita un examen ya finalizado e inicia cronómetro, pasa a borrador (Bug #2)
       if (sim.status === 'finalized') sim.status = 'draft';
       timer.running = true;
       timer.startedAt = Date.now();
@@ -684,6 +886,7 @@ export class AppModel {
 
   flushActiveExamKeepalive() {
     const sim = this.state.current;
+    if (this.state.authStatus !== 'authenticated') return;
     if (!sim || !this.state.currentPersisted || this.state.screen !== 'sheet') return;
     if (!hasRunningTimers(sim.timers)) return;
     apiClient.flushExamKeepalive(sim.id, {

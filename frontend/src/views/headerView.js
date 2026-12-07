@@ -3,6 +3,40 @@ import { effectiveElapsed, esc, formatClock } from './helpers.js';
 export function headerView(model) {
   const state = model.state;
 
+  if (state.authStatus !== 'authenticated' || state.screen === 'auth') {
+    return `
+      <header class="dgt-chrome no-print">
+        <div class="dgt-Masthead">
+          <div class="dgt-brand">
+            <span class="dgt-plate">B</span>
+            <div class="dgt-context-title">
+              <span class="dgt-context-sub">PERMISO DE CONDUCCIÓN B</span>
+              <strong>ACCESO RESTRINGIDO</strong>
+            </div>
+          </div>
+        </div>
+      </header>
+    `;
+  }
+
+  if (state.screen === 'users') {
+    const isAdmin = state.currentUser?.role === 'admin';
+    return `
+      <header class="dgt-chrome no-print">
+        <div class="dgt-Masthead">
+          <button type="button" class="dgt-back-btn" data-action="go-students">
+            ‹ Alumnos
+          </button>
+          <div class="dgt-context-title">
+            <span class="dgt-context-sub">CONTROL DE ACCESO</span>
+            <strong>${isAdmin ? 'CUENTAS AUTORIZADAS' : 'MI CONTRASEÑA'}</strong>
+          </div>
+          <button type="button" class="dgt-head-link" data-action="logout">Salir</button>
+        </div>
+      </header>
+    `;
+  }
+
   if (state.screen === 'sheet' && state.current) {
     const sim = state.current;
     const res = model.calculateCurrent();
@@ -99,13 +133,14 @@ export function headerView(model) {
     `;
   }
 
+  const isAdmin = state.currentUser?.role === 'admin';
   return `
     <header class="dgt-chrome no-print">
       <div class="dgt-Masthead">
         <div class="dgt-brand">
           <span class="dgt-plate">B</span>
           <div class="dgt-context-title">
-            <span class="dgt-context-sub">PERMISO DE CONDUCCIÓN B</span>
+            <span class="dgt-context-sub">SESIÓN: ${esc((state.currentUser?.displayName || '').toUpperCase())}</span>
             <strong>REGISTRO DE ALUMNOS</strong>
           </div>
         </div>
@@ -113,8 +148,12 @@ export function headerView(model) {
           <button type="button" class="dgt-head-link ${state.showBackupsBar ? 'is-active' : ''}" data-action="toggle-backups">
             Copias ${state.showBackupsBar ? '▴' : '▾'}
           </button>
+          <button type="button" class="dgt-head-link" data-action="open-users" title="${isAdmin ? 'Gestionar usuarios autorizados' : 'Cambiar mi contraseña'}">
+            ${isAdmin ? 'Accesos' : 'Clave'}
+          </button>
+          <button type="button" class="dgt-head-link hide-xs" data-action="logout" title="Cerrar sesión">Salir</button>
           <button type="button" class="dgt-save-btn" data-action="toggle-new-student">
-            ${state.showNewStudentForm ? 'Cerrar alta' : '+ Nuevo alumno'}
+            ${state.showNewStudentForm ? 'Cerrar alta' : '+ Nuevo'}
           </button>
         </div>
       </div>

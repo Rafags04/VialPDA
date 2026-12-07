@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -22,11 +21,25 @@ class BackendMvcTestCase(unittest.TestCase):
             'TESTING': True,
             'DB_PATH': self.db_path,
             'DIST_DIR': str(self.dist_dir),
+            'ALLOWED_IPS': [],
         })
         self.client = self.app.test_client()
 
+        # Setup inicial del administrador (deja sesión iniciada + CSRF)
+        setup_res = self.client.post('/api/auth/setup', json={
+            'username': 'admin',
+            'displayName': 'Admin Principal',
+            'password': 'AdminPassword123',
+        })
+        self.assertEqual(setup_res.status_code, 201)
+        self.csrf_token = setup_res.get_json()['csrfToken']
+        self.admin_id = setup_res.get_json()['user']['id']
+
     def tearDown(self):
         self.tmp.cleanup()
+
+    def _headers(self, token=None):
+        return {'X-CSRF-Token': self.csrf_token if token is None else token}
 
     def test_health_and_catalog(self):
         res_health = self.client.get('/health')
@@ -41,58 +54,50 @@ class BackendMvcTestCase(unittest.TestCase):
         self.assertEqual(cat['items'][0]['code'], '01.01')
 
     def test_student_crud_and_sync_name(self):
-        # Rechazar nombre vacío
-        bad = self.client.post('/api/students', json={'name': '   '})
+        bad = self.client.post('/api/students', json={'name': '   '}, headers=self._headers())
         self.assertEqual(bad.status_code, 400)
 
-        # Crear alumno
         res = self.client.post('/api/students', json={
             'name': 'García López, María',
             'phone': '600112233',
             'email': 'maria@test.es',
-            'notes': 'Mañanas'
-        })
+            'notes': 'Mañanas',
+        }, headers=self._headers())
         self.assertEqual(res.status_code, 201)
-        student = res.get_json()['student']
-        sid = student['id']
+        sid = res.get_json()['student']['id']
 
-        # Crear examen asociado
         ex_res = self.client.post('/api/exams', json={
             'studentId': sid,
             'date': '2026-12-01',
             'zone': 'Ruta 1',
             'faults': [{'faultId': 1, 'tipo': 'L'}],
-        })
+        }, headers=self._headers())
         self.assertEqual(ex_res.status_code, 201)
 
-        # Rechazar actualización con nombre vacío
-        bad_upd = self.client.put(f'/api/students/{sid}', json={'name': ''})
+        bad_upd = self.client.put(f'/api/students/{sid}', json={'name': ''}, headers=self._headers())
         self.assertEqual(bad_upd.status_code, 400)
 
-        # Actualizar nombre y comprobar sincronización en exams (Bug #6)
-        ok_upd = self.client.put(f'/api/students/{sid}', json={'name': 'García López, Ana'})
+        ok_upd = self.client.put(f'/api/students/{sid}', json={'name': 'García López, Ana'}, headers=self._headers())
         self.assertEqual(ok_upd.status_code, 200)
         detail = self.client.get(f'/api/students/{sid}').get_json()
         self.assertEqual(detail['student']['name'], 'García López, Ana')
         self.assertEqual(detail['exams'][0]['studentName'], 'García López, Ana')
 
-        # Borrado en cascada
-        del_res = self.client.delete(f'/api/students/{sid}')
+        del_res = self.client.delete(f'/api/students/{sid}', headers=self._headers())
         self.assertEqual(del_res.status_code, 200)
         self.assertEqual(self.client.get(f'/api/students/{sid}').status_code, 404)
         self.assertEqual(self.client.get('/api/exams').get_json()['exams'], [])
 
     def test_exam_ordering_evaluation_and_timer_consistency(self):
-        sid = self.client.post('/api/students', json={'name': 'Pérez, Juan'}).get_json()['student']['id']
+        sid = self.client.post('/api/students', json={'name': 'Pérez, Juan'}, headers=self._headers()).get_json()['student']['id']
 
-        # Crear examen antiguo y luego examen reciente
         old_ex = self.client.post('/api/exams', json={
             'studentId': sid,
             'date': '2026-10-01',
             'zone': 'Antiguo',
             'faults': [{'faultId': 1, 'tipo': 'L'}],
             'status': 'finalized',
-        }).get_json()['exam']
+        }, headers=self._headers()).get_json()['exam']
 
         new_ex = self.client.post('/api/exams', json={
             'studentId': sid,
@@ -101,51 +106,45 @@ class BackendMvcTestCase(unittest.TestCase):
             'faults': [{'faultId': 6, 'tipo': 'E'}],
             'timers': {'exam': {'elapsedMs': 12000, 'running': True, 'startedAt': 1700000000000}},
             'status': 'draft',
-        }).get_json()['exam']
+        }, headers=self._headers()).get_json()['exam']
 
         self.assertEqual(new_ex['evaluation']['result'], 'NO APTO')
         self.assertTrue(new_ex['evaluation']['noApto'])
 
-        # Editar examen antiguo NO debe reordenarlo por encima del reciente (Bug #4)
-        self.client.put(f"/api/exams/{old_ex['id']}", json={'zone': 'Antiguo editado'})
+        self.client.put(f"/api/exams/{old_ex['id']}", json={'zone': 'Antiguo editado'}, headers=self._headers())
         exams = self.client.get(f'/api/students/{sid}').get_json()['exams']
         self.assertEqual([e['id'] for e in exams], [new_ex['id'], old_ex['id']])
 
-        # Finalizar debe detener cronómetros activos (Bug #2)
-        fin = self.client.post(f"/api/exams/{new_ex['id']}/finalize", json={}).get_json()['exam']
+        fin = self.client.post(f"/api/exams/{new_ex['id']}/finalize", json={}, headers=self._headers()).get_json()['exam']
         self.assertEqual(fin['status'], 'finalized')
         self.assertFalse(fin['timers']['exam']['running'])
         self.assertIsNone(fin['timers']['exam']['startedAt'])
 
-        # Si se envía un timer corriendo sin finalizar explícitamente, vuelve a draft
         restarted = self.client.put(f"/api/exams/{new_ex['id']}", json={
             'timers': {'exam': {'elapsedMs': 15000, 'running': True, 'startedAt': 1700000005000}},
-        }).get_json()['exam']
+        }, headers=self._headers()).get_json()['exam']
         self.assertEqual(restarted['status'], 'draft')
         self.assertTrue(restarted['timers']['exam']['running'])
 
-        # Si se envía status='finalized' con timer corriendo, pausa el timer (nunca finalized + running)
         forced_fin = self.client.put(f"/api/exams/{new_ex['id']}", json={
             'status': 'finalized',
             'timers': {'exam': {'elapsedMs': 16000, 'running': True, 'startedAt': 1700000008000}},
-        }).get_json()['exam']
+        }, headers=self._headers()).get_json()['exam']
         self.assertEqual(forced_fin['status'], 'finalized')
         self.assertFalse(forced_fin['timers']['exam']['running'])
 
     def test_backup_export_and_import_single_or_full(self):
-        sid = self.client.post('/api/students', json={'name': 'López, Elena'}).get_json()['student']['id']
-        self.client.post('/api/exams', json={'studentId': sid, 'date': '2026-11-10', 'faults': []})
+        sid = self.client.post('/api/students', json={'name': 'López, Elena'}, headers=self._headers()).get_json()['student']['id']
+        self.client.post('/api/exams', json={'studentId': sid, 'date': '2026-11-10', 'faults': []}, headers=self._headers())
 
         exported = self.client.get('/api/backup/export').get_json()
         self.assertEqual(len(exported['students']), 1)
         self.assertEqual(len(exported['simulations']), 1)
 
-        # Reimportar backup completo no debe duplicar alumno
-        imp_full = self.client.post('/api/backup/import', json=exported)
+        imp_full = self.client.post('/api/backup/import', json=exported, headers=self._headers())
         self.assertEqual(imp_full.status_code, 200)
         self.assertEqual(len(self.client.get('/api/students').get_json()['students']), 1)
 
-        # Importar un examen individual (Bug #5)
         single_exam = {
             'id': 'sim_individual_01',
             'studentName': 'López, Elena',
@@ -153,19 +152,20 @@ class BackendMvcTestCase(unittest.TestCase):
             'faults': [{'faultId': 2, 'tipo': 'L'}],
             'status': 'finalized',
         }
-        imp_single = self.client.post('/api/backup/import', json=single_exam)
+        imp_single = self.client.post('/api/backup/import', json=single_exam, headers=self._headers())
         self.assertEqual(imp_single.status_code, 200)
         self.assertEqual(imp_single.get_json()['importedExams'], 1)
-        # Reconcilió con el alumno existente sin duplicar
         students = self.client.get('/api/students').get_json()['students']
         self.assertEqual(len(students), 1)
         self.assertEqual(students[0]['examCount'], 2)
 
     def test_web_routes_cache_headers_and_security(self):
-        # Bug #1: verificar cabeceras reales de web_routes
         with self.client.get('/') as r_index:
             self.assertEqual(r_index.status_code, 200)
             self.assertEqual(r_index.headers.get('Cache-Control'), 'no-cache, no-store, must-revalidate')
+            self.assertEqual(r_index.headers.get('X-Frame-Options'), 'DENY')
+            self.assertEqual(r_index.headers.get('X-Content-Type-Options'), 'nosniff')
+            self.assertIn("default-src 'self'", r_index.headers.get('Content-Security-Policy', ''))
 
         with self.client.get('/sw.js') as r_sw:
             self.assertEqual(r_sw.status_code, 200)
@@ -175,18 +175,110 @@ class BackendMvcTestCase(unittest.TestCase):
             self.assertEqual(r_asset.status_code, 200)
             self.assertEqual(r_asset.headers.get('Cache-Control'), 'public, max-age=31536000, immutable')
 
-        # SPA fallback para rutas sin extensión
         with self.client.get('/ruta-desconocida') as r_spa:
             self.assertEqual(r_spa.status_code, 200)
             self.assertIn(b'OK', r_spa.data)
 
-        # 404 real para assets inexistentes
         with self.client.get('/assets/no-existe.js') as r_missing:
             self.assertEqual(r_missing.status_code, 404)
 
-        # Traversal bloqueado
         with self.client.get('/..%2Fapp.py') as r_trav:
             self.assertIn(r_trav.status_code, (403, 404))
+
+    def test_auth_required_no_public_signup_and_headers(self):
+        anon = self.app.test_client()
+        for path in ('/api/students', '/api/exams', '/api/catalog', '/api/backup/export', '/api/users'):
+            r = anon.get(path)
+            self.assertEqual(r.status_code, 401, f'{path} debe exigir autenticación')
+            self.assertEqual(r.headers.get('Cache-Control'), 'no-store')
+
+        # /api/auth/me no filtra datos y marca needsSetup=False
+        me = anon.get('/api/auth/me').get_json()
+        self.assertFalse(me['authenticated'])
+        self.assertFalse(me['needsSetup'])
+        self.assertIsNone(me['user'])
+
+        # Setup ya realizado -> 403 (sin registro público)
+        r_setup = anon.post('/api/auth/setup', json={
+            'username': 'intruso',
+            'displayName': 'Intruso',
+            'password': 'Password1234',
+        })
+        self.assertEqual(r_setup.status_code, 403)
+        self.assertEqual(r_setup.get_json()['code'], 'SETUP_ALREADY_DONE')
+
+    def test_csrf_protection_and_rate_limiter(self):
+        # Petición mutadora sin X-CSRF-Token -> 403 CSRF_INVALID
+        no_csrf = self.client.post('/api/students', json={'name': 'Sin CSRF'})
+        self.assertEqual(no_csrf.status_code, 403)
+        self.assertEqual(no_csrf.get_json()['code'], 'CSRF_INVALID')
+
+        bad_csrf = self.client.post('/api/students', json={'name': 'Mal CSRF'}, headers=self._headers('invalido'))
+        self.assertEqual(bad_csrf.status_code, 403)
+
+        # 5 intentos fallidos de login -> 6º intento devuelve 429 RATE_LIMITED
+        attacker = self.app.test_client()
+        for _ in range(5):
+            r_fail = attacker.post('/api/auth/login', json={'username': 'admin', 'password': 'WrongPassword'})
+            self.assertEqual(r_fail.status_code, 401)
+
+        r_locked = attacker.post('/api/auth/login', json={'username': 'admin', 'password': 'AdminPassword123'})
+        self.assertEqual(r_locked.status_code, 429)
+        self.assertEqual(r_locked.get_json()['code'], 'RATE_LIMITED')
+
+    def test_teacher_rbac_revocation_and_last_admin_guard(self):
+        # Admin crea un profesor
+        u_res = self.client.post('/api/users', json={
+            'username': 'profe.luis',
+            'displayName': 'Luis García',
+            'password': 'TeacherPassword1',
+            'role': 'teacher',
+        }, headers=self._headers())
+        self.assertEqual(u_res.status_code, 201)
+        teacher_id = u_res.get_json()['user']['id']
+
+        # Profesor inicia sesión en otro cliente
+        teacher_client = self.app.test_client()
+        login_res = teacher_client.post('/api/auth/login', json={
+            'username': 'profe.luis',
+            'password': 'TeacherPassword1',
+        })
+        self.assertEqual(login_res.status_code, 200)
+        t_csrf = login_res.get_json()['csrfToken']
+
+        # Profesor puede leer/crear alumnos, pero NO gestionar usuarios
+        self.assertEqual(teacher_client.get('/api/students').status_code, 200)
+        r_create_stu = teacher_client.post('/api/students', json={'name': 'Alumno de Luis'}, headers={'X-CSRF-Token': t_csrf})
+        self.assertEqual(r_create_stu.status_code, 201)
+        self.assertEqual(teacher_client.get('/api/users').status_code, 403)
+
+        # Admin revoca acceso al profesor -> su sesión activa pasa a recibir 401 al instante
+        rev = self.client.put(f'/api/users/{teacher_id}', json={'active': False}, headers=self._headers())
+        self.assertEqual(rev.status_code, 200)
+        self.assertFalse(rev.get_json()['user']['active'])
+        self.assertEqual(teacher_client.get('/api/students').status_code, 401)
+
+        # No se puede desactivar ni borrar al último administrador activo
+        last_deact = self.client.put(f'/api/users/{self.admin_id}', json={'active': False}, headers=self._headers())
+        self.assertEqual(last_deact.status_code, 400)
+        last_del = self.client.delete(f'/api/users/{self.admin_id}', headers=self._headers())
+        self.assertEqual(last_del.status_code, 400)
+
+    def test_allowed_ips_filter(self):
+        restricted_app = create_app({
+            'TESTING': True,
+            'DB_PATH': str(self.root_tmp / 'restricted.db'),
+            'DIST_DIR': str(self.dist_dir),
+            'ALLOWED_IPS': ['10.0.0.0/8'],
+        })
+        c = restricted_app.test_client()
+
+        blocked = c.get('/api/auth/me', environ_base={'REMOTE_ADDR': '127.0.0.1'})
+        self.assertEqual(blocked.status_code, 403)
+        self.assertEqual(blocked.get_json()['code'], 'IP_FORBIDDEN')
+
+        allowed = c.get('/api/auth/me', environ_base={'REMOTE_ADDR': '10.20.30.40'})
+        self.assertEqual(allowed.status_code, 200)
 
 
 if __name__ == '__main__':

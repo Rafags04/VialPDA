@@ -1,9 +1,29 @@
 import { userError } from '../models/userErrors.js';
 
+let csrfToken = '';
+let unauthorizedHandler = null;
+
+export function setCsrfToken(token) {
+  csrfToken = String(token || '');
+}
+
+export function setUnauthorizedHandler(fn) {
+  unauthorizedHandler = typeof fn === 'function' ? fn : null;
+}
+
 async function request(path, options = {}) {
-  const { method = 'GET', body = undefined, keepalive = false } = options;
+  const { method = 'GET', body = undefined, keepalive = false, skipAuthHandler = false } = options;
   const headers = {};
-  const fetchOptions = { method, headers, keepalive };
+  const fetchOptions = {
+    method,
+    headers,
+    keepalive,
+    credentials: 'same-origin'
+  };
+
+  if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(method.toUpperCase()) && csrfToken) {
+    headers['X-CSRF-Token'] = csrfToken;
+  }
 
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -26,11 +46,21 @@ async function request(path, options = {}) {
     ? await response.json().catch(() => null)
     : null;
 
+  if (response.status === 401 && !skipAuthHandler && !path.startsWith('/api/auth/')) {
+    unauthorizedHandler?.(data);
+  }
+
   if (!response.ok) {
     const message = data?.error || `Error del servidor (HTTP ${response.status}).`;
     const code = data?.code || 'API_ERROR';
     throw userError(message, {
-      title: response.status === 404 ? 'Elemento no encontrado' : 'No se pudo completar la operación',
+      title: response.status === 401
+        ? 'Sesión requerida'
+        : response.status === 403
+          ? 'Acceso denegado'
+          : response.status === 404
+            ? 'Elemento no encontrado'
+            : 'No se pudo completar la operación',
       code,
       status: response.status
     });
@@ -40,6 +70,42 @@ async function request(path, options = {}) {
 }
 
 export const apiClient = {
+  getAuthMe() {
+    return request('/api/auth/me', { skipAuthHandler: true });
+  },
+
+  setupAdmin(payload) {
+    return request('/api/auth/setup', { method: 'POST', body: payload, skipAuthHandler: true });
+  },
+
+  login(payload) {
+    return request('/api/auth/login', { method: 'POST', body: payload, skipAuthHandler: true });
+  },
+
+  logout() {
+    return request('/api/auth/logout', { method: 'POST', skipAuthHandler: true });
+  },
+
+  changeOwnPassword(payload) {
+    return request('/api/auth/change-password', { method: 'POST', body: payload });
+  },
+
+  listUsers() {
+    return request('/api/users');
+  },
+
+  createUser(payload) {
+    return request('/api/users', { method: 'POST', body: payload });
+  },
+
+  updateUser(userId, payload) {
+    return request(`/api/users/${encodeURIComponent(userId)}`, { method: 'PUT', body: payload });
+  },
+
+  deleteUser(userId) {
+    return request(`/api/users/${encodeURIComponent(userId)}`, { method: 'DELETE' });
+  },
+
   getCatalog() {
     return request('/api/catalog');
   },
@@ -101,7 +167,8 @@ export const apiClient = {
     return request(`/api/exams/${encodeURIComponent(examId)}`, {
       method: 'PUT',
       body: payload,
-      keepalive: true
+      keepalive: true,
+      skipAuthHandler: true
     });
   },
 

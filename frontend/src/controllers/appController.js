@@ -1,7 +1,7 @@
 import { levelName } from '../models/rules.js';
 import { friendlyError } from '../models/userErrors.js';
 import { localTodayIso, validateImportFile, validateSimulationForPdf } from '../models/validation.js';
-import { apiClient } from '../services/apiClient.js';
+import { apiClient, setUnauthorizedHandler } from '../services/apiClient.js';
 import { initServiceWorker } from '../services/deviceService.js';
 import { downloadJson, exportSimulationCsv, safeFileSlug } from '../services/exportService.js';
 
@@ -13,6 +13,11 @@ export class AppController {
   }
 
   async init() {
+    setUnauthorizedHandler((errData) => {
+      this.model.handleSessionExpired(errData?.error || 'Tu sesión ha caducado o fue revocada.');
+      this.renderAndSync({ scrollTop: true });
+    });
+
     this.bindEvents();
     try {
       await this.model.init();
@@ -36,6 +41,47 @@ export class AppController {
     const friendly = friendlyError(error, context);
     this.model.setUserAlert(friendly.title, friendly.message, { type: 'error', code: friendly.code });
     this.renderAndSync();
+  }
+
+  async handleFormSubmit(form) {
+    const kind = form.dataset.form;
+    this.model.clearUserAlert();
+
+    if (kind === 'login') {
+      const ok = await this.model.login();
+      if (ok) this.view.showToast(this.model, `Bienvenido/a, ${this.model.state.currentUser?.displayName || ''}`);
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (kind === 'setup') {
+      const ok = await this.model.setupAdmin();
+      if (ok) this.view.showToast(this.model, 'Administrador creado');
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (kind === 'change-password') {
+      const ok = await this.model.changeOwnPassword();
+      if (ok) this.view.showToast(this.model, 'Contraseña actualizada');
+      this.renderAndSync();
+      return;
+    }
+
+    if (kind === 'create-user') {
+      const created = await this.model.createUserAccount();
+      if (created) this.view.showToast(this.model, `Cuenta creada: ${created.username}`);
+      this.renderAndSync();
+      return;
+    }
+
+    if (kind === 'admin-reset-password') {
+      const userId = form.dataset.id;
+      const newPwd = this.model.state.adminResetPasswordValue;
+      const updated = await this.model.resetUserPassword(userId, newPwd);
+      if (updated) this.view.showToast(this.model, `Clave actualizada para ${updated.username}`);
+      this.renderAndSync();
+    }
   }
 
   async handleImportFile(input) {
@@ -103,6 +149,52 @@ export class AppController {
       return;
     }
     this.model.clearUserAlert();
+
+    if (action === 'logout') {
+      await this.model.logout();
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'open-users') {
+      await this.model.openUsersScreen();
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'toggle-user-active') {
+      const updated = await this.model.toggleUserActive(target.dataset.id);
+      if (updated) {
+        this.view.showToast(this.model, updated.active ? `Acceso activado: ${updated.username}` : `Acceso revocado: ${updated.username}`);
+      }
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'open-reset-password') {
+      state.editingPasswordUserId = target.dataset.id;
+      state.adminResetPasswordValue = '';
+      this.renderAndSync();
+      this.view.root.querySelector('[data-admin-reset-pwd]')?.focus();
+      return;
+    }
+
+    if (action === 'cancel-reset-password') {
+      state.editingPasswordUserId = null;
+      state.adminResetPasswordValue = '';
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'delete-user') {
+      const targetUser = state.users.find((u) => u.id === target.dataset.id);
+      if (!targetUser) return;
+      if (!window.confirm(`¿Eliminar definitivamente la cuenta «${targetUser.username}»?`)) return;
+      await this.model.deleteUserAccount(targetUser.id);
+      this.view.showToast(this.model, `Cuenta eliminada: ${targetUser.username}`);
+      this.renderAndSync();
+      return;
+    }
 
     if (action === 'go-students') {
       await this.model.refreshStudents();
@@ -398,8 +490,31 @@ export class AppController {
   bindEvents() {
     const root = this.view.root;
 
+    root.addEventListener('submit', (event) => {
+      const form = event.target.closest('form[data-form]');
+      if (!form) return;
+      event.preventDefault();
+      this.handleFormSubmit(form).catch((error) => this.showUserError(error, 'general'));
+    });
+
     root.addEventListener('input', (event) => {
       const target = event.target;
+
+      if (target.dataset.authField) {
+        this.model.state.authForm[target.dataset.authField] = target.value;
+      }
+
+      if (target.dataset.newUserField) {
+        this.model.state.newUserDraft[target.dataset.newUserField] = target.value;
+      }
+
+      if (target.dataset.pwdField) {
+        this.model.state.passwordDraft[target.dataset.pwdField] = target.value;
+      }
+
+      if (target.dataset.adminResetPwd) {
+        this.model.state.adminResetPasswordValue = target.value;
+      }
 
       if (target.dataset.field && this.model.state.current) {
         this.model.state.current[target.dataset.field] = target.value;
@@ -440,6 +555,10 @@ export class AppController {
     root.addEventListener('change', async (event) => {
       const target = event.target;
       try {
+        if (target.dataset.newUserField && target.type === 'radio') {
+          this.model.state.newUserDraft[target.dataset.newUserField] = target.value;
+        }
+
         if (target.dataset.field && this.model.state.current) {
           this.model.state.current[target.dataset.field] = target.value;
           await this.model.persistCurrentExam({ immediate: true });
