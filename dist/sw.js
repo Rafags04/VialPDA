@@ -1,4 +1,4 @@
-const CACHE = 'permiso-b-v1.0.0-mxd4gmxy';
+const CACHE = 'permiso-b-v1.0.0-mxd4tv7z';
 const APP_SHELL = [
   './',
   './index.html',
@@ -6,9 +6,9 @@ const APP_SHELL = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png'
-  ,'./assets/index-DuNpL25Z.css'
-  ,'./assets/index-BB26QZWJ.js'
-  ,'./assets/pdfService-ChR_mHEU.js'
+  ,'./assets/index-DOZ18Ca3.css'
+  ,'./assets/index-Cf-CUfEE.js'
+  ,'./assets/pdfService-DZpFv0_M.js'
 ];
 
 self.addEventListener('install', (event) => {
