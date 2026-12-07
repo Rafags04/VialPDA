@@ -117,13 +117,13 @@ export function createSimulationPdfDoc(simulation, catalogById) {
   doc.setProperties({
     title: toWinAnsi(`Informe simulación permiso B - ${simulation.studentName || ''}`),
     subject: 'Informe de simulación de prueba práctica de circulación - Permiso B',
-    creator: 'Registro PDA Permiso B'
+    creator: 'VialPDA'
   });
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.setTextColor(71, 85, 105);
-  doc.text('FICHA DE EVALUACIÓN - PRUEBA PRÁCTICA PERMISO B', margin, y);
+  doc.text('VIALPDA - FICHA DE EVALUACIÓN PRUEBA PRÁCTICA PERMISO B', margin, y);
   y += 6;
 
   doc.setFontSize(16);
@@ -261,7 +261,7 @@ export function createSimulationPdfDoc(simulation, catalogById) {
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
     doc.text(`Página ${i} de ${pageCount}`, 196, 290, { align: 'right' });
-    doc.text('Registro de Evaluación Práctica - Permiso B', margin, 290);
+    doc.text('VialPDA - Evaluación Práctica Permiso B', margin, 290);
   }
 
   return { doc, filename: filenameFor(simulation) };

@@ -1,5 +1,5 @@
 -- ============================================================================
--- Simulador PDA · Permiso de Conducción B
+-- VialPDA · Evaluación Práctica Permiso B
 -- Script SQL completo para MySQL 8.3 / 8.4 LTS
 -- Puedes abrirlo desde MySQL Workbench (File -> Open SQL Script...) y ejecutarlo
 -- o pegarlo directamente en una pestaña SQL de tu instancia Local instance MySQL83.

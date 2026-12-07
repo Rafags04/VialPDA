@@ -57,7 +57,7 @@ export function legalFooterHtml(model) {
         <button type="button" class="legal-link-btn" data-action="open-legal" data-tab="cookies">Cookies técnicas</button>
       </div>
       <div class="legal-footer-meta">
-        Herramienta privada de evaluación vial · Sin cookies publicitarias ni indexación en buscadores
+        VialPDA · Herramienta privada de evaluación vial · Sin cookies publicitarias ni indexación en buscadores
       </div>
     </footer>
   `;
@@ -95,7 +95,7 @@ function legalTabContentHtml(tab, data) {
       </div>
       <div class="legal-section">
         <h3>2. Naturaleza y acceso restringido</h3>
-        <p>Esta aplicación es una herramienta profesional interna de evaluación práctica para el Permiso de Conducción B. Su acceso está restringido exclusivamente al profesorado y personal autorizado de la autoescuela mediante credenciales nominales y verificación en dos pasos (2FA).</p>
+        <p><strong>VialPDA</strong> es una herramienta profesional interna de evaluación práctica para el Permiso de Conducción B. Su acceso está restringido exclusivamente al profesorado y personal autorizado de la autoescuela mediante credenciales nominales y verificación en dos pasos (2FA).</p>
         <p>Queda prohibido el acceso no autorizado, la extracción masiva de expedientes o el uso de la información fuera de la finalidad formativa y administrativa de la autoescuela.</p>
       </div>
       <div class="legal-section">

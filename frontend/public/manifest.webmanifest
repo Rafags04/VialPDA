@@ -1,6 +1,6 @@
 {
-  "name": "Registro PDA · Examen Práctico Permiso B",
-  "short_name": "Permiso B",
+  "name": "VialPDA · Evaluación Práctica Permiso B",
+  "short_name": "VialPDA",
   "description": "Evaluación de faltas, control de tiempos e informe PDF para simulaciones prácticas del permiso B.",
   "start_url": "./",
   "scope": "./",

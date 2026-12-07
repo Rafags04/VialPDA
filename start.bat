@@ -1,7 +1,7 @@
 
 @echo off
 echo ===================================================
-echo Iniciando Simulador PDA con Flask (Entorno Local)
+echo Iniciando VialPDA con Flask (Entorno Local)
 echo ===================================================
 echo.
 echo 1. Comprobando/Instalando dependencias de Python...

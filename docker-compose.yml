@@ -6,8 +6,8 @@ services:
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-simulador_pda}
       MYSQL_USER: ${MYSQL_USER:-simulador}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-simulador_cambia_esta_clave}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_cambia_esta_clave}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Define MYSQL_PASSWORD en .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Define MYSQL_ROOT_PASSWORD en .env}
     ports:
       - "127.0.0.1:${MYSQL_PORT:-3307}:3306"
     volumes:
@@ -59,7 +59,7 @@ services:
     environment:
       - DATA_DIR=/app/data
       - DB_PATH=/app/data/simulador.db
-      - DATABASE_URL=${DATABASE_URL:-mysql+pymysql://${MYSQL_USER:-simulador}:${MYSQL_PASSWORD:-simulador_cambia_esta_clave}@db:3306/${MYSQL_DATABASE:-simulador_pda}?charset=utf8mb4}
+      - DATABASE_URL=${DATABASE_URL:-mysql+pymysql://${MYSQL_USER:-simulador}:${MYSQL_PASSWORD:?Define MYSQL_PASSWORD en .env}@db:3306/${MYSQL_DATABASE:-simulador_pda}?charset=utf8mb4}
       - COOKIE_SECURE=${COOKIE_SECURE:-false}
       - TRUST_PROXY=${TRUST_PROXY:-0}
       - SESSION_DAYS=${SESSION_DAYS:-7}

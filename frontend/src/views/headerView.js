@@ -10,7 +10,7 @@ export function headerView(model) {
           <div class="dgt-brand">
             <span class="dgt-plate">B</span>
             <div class="dgt-context-title">
-              <span class="dgt-context-sub">PERMISO DE CONDUCCIÓN B</span>
+              <span class="dgt-context-sub">VIALPDA · PERMISO B</span>
               <strong>ACCESO RESTRINGIDO</strong>
             </div>
           </div>
@@ -140,7 +140,7 @@ export function headerView(model) {
         <div class="dgt-brand">
           <span class="dgt-plate">B</span>
           <div class="dgt-context-title">
-            <span class="dgt-context-sub">SESIÓN: ${esc((state.currentUser?.displayName || '').toUpperCase())}</span>
+            <span class="dgt-context-sub">VIALPDA · ${esc((state.currentUser?.displayName || '').toUpperCase())}</span>
             <strong>REGISTRO DE ALUMNOS</strong>
           </div>
         </div>

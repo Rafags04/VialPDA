@@ -16,7 +16,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 TOTP_PERIOD_SECONDS = 30
 TOTP_DIGITS = 6
-TOTP_ISSUER = 'Registro PDA Permiso B'
+TOTP_ISSUER = 'VialPDA'
 _RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
 

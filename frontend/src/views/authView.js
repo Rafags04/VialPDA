@@ -242,7 +242,7 @@ export function authView(model) {
   return `
     <main class="auth-shell">
       <section class="auth-box">
-        <div class="section-bar">ACCESO RESTRINGIDO · REGISTRO PERMISO B</div>
+        <div class="section-bar">ACCESO RESTRINGIDO · VIALPDA</div>
         <form data-form="login" class="auth-form">
           <p class="auth-note">
             Acceso exclusivo para profesores y personal autorizado con verificación en dos pasos (2FA).

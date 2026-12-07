@@ -33,7 +33,7 @@ export function actaView(model) {
         <div class="official-title-band">
           <div>
             <strong>ACTA DE EVALUACIÓN · PRUEBA PRÁCTICA DE CIRCULACIÓN</strong>
-            <span>PERMISO DE CONDUCCIÓN CLASE B</span>
+            <span>VIALPDA · PERMISO DE CONDUCCIÓN CLASE B</span>
           </div>
           <span class="official-state-tag">${sim.status === 'finalized' ? 'FINALIZADO' : 'EN CURSO'}</span>
         </div>

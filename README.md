@@ -1,6 +1,8 @@
-# Registro PDA · Examen Práctico Permiso B
+# VialPDA · Evaluación Práctica Permiso B
 
-Aplicación web mobile-first para profesores de autoescuela, diseñada como una **Hoja de Calificación Digital (estilo PDA examinador)** con arquitectura **Backend + Frontend separada bajo el patrón Modelo-Vista-Controlador (MVC)** y base de datos relacional (**MySQL 8.4 LTS** con Docker o **SQLite** automático en local).
+Aplicación web mobile-first para profesores de autoescuela, diseñada como una **Hoja de Calificación Digital (estilo PDA de examen)** con arquitectura **Backend + Frontend separada bajo el patrón Modelo-Vista-Controlador (MVC)** y base de datos relacional (**MySQL 8.4 LTS** con Docker o **SQLite** automático en local).
+
+> **Aviso de independencia:** VialPDA es una herramienta educativa y de gestión interna independiente para autoescuelas. No es una aplicación oficial ni está afiliada, patrocinada o avalada por la Dirección General de Tráfico (DGT).
 
 ## Arquitectura MVC
 
@@ -49,7 +51,7 @@ El sistema de migraciones en `backend/migrations/` usa sentencias idempotentes (
 ## Ejecución y despliegue
 
 ### Producción / Red local con Docker + MySQL 8.4 LTS + Adminer (recomendado)
-1. Opcionalmente copia `.env.example` a `.env` para personalizar contraseñas de MySQL y reglas de seguridad.
+1. **Obligatorio:** copia `.env.example` a `.env` y define tus propias contraseñas seguras (`MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `SECRET_KEY`) y reglas de seguridad antes de arrancar.
 2. Levanta los servicios:
    ```bash
    docker compose up -d --build
