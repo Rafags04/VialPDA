@@ -1,5 +1,6 @@
 from importlib.metadata import version as pkg_version
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 from sqlalchemy import text
 
 from backend import create_app
+from backend.config import describe_database_target, load_dotenv_file
 from backend.database import dispose_engine, get_connection, init_db
 from backend.migrations import MIGRATIONS, m001_initial_schema, m002_normalize_exam_faults
 from backend.security import LoginRateLimiter
@@ -476,8 +478,8 @@ class BackendMvcTestCase(unittest.TestCase):
         self.assertGreaterEqual(_ver_tuple('flask'), (3, 1, 3))
         self.assertGreaterEqual(_ver_tuple('werkzeug'), (3, 1, 9))
 
-        # Bloqueo preventivo de nombres de dispositivo Windows y NTFS ADS (CVE-2026-102598 / CVE-2026-27199)
-        for bad_path in ('/NUL:', '/CON', '/assets/aux.txt', '/assets/app-test123.js:Zone.Identifier'):
+        # Bloqueo preventivo de nombres de dispositivo Windows, NTFS ADS y dotfiles (CVE-2026-102598 / CVE-2026-27199)
+        for bad_path in ('/NUL:', '/CON', '/assets/aux.txt', '/assets/app-test123.js:Zone.Identifier', '/.env', '/.git/config'):
             with self.client.get(bad_path) as resp:
                 self.assertEqual(resp.status_code, 403, f'{bad_path} debe devolver 403')
 
@@ -513,6 +515,36 @@ class BackendMvcTestCase(unittest.TestCase):
             limiter.record_failure(f'198.51.100.{i}', f'user{i}')
         self.assertLessEqual(len(limiter._ip_hits), 5)
         self.assertLessEqual(len(limiter._user_ip_hits), 5)
+
+    def test_dotenv_loader_and_safe_db_description(self):
+        env_file = self.root_tmp / '.env.test'
+        env_file.write_text(
+            '# Comentario\n'
+            'TEST_PDA_KEY="valor con espacios"\n'
+            'TEST_PDA_EXISTING=nuevo_valor\n',
+            encoding='utf-8',
+        )
+        old_existing = os.environ.get('TEST_PDA_EXISTING')
+        old_new = os.environ.get('TEST_PDA_KEY')
+        os.environ['TEST_PDA_EXISTING'] = 'previo'
+        os.environ.pop('TEST_PDA_KEY', None)
+        try:
+            load_dotenv_file(env_file)
+            self.assertEqual(os.environ.get('TEST_PDA_KEY'), 'valor con espacios')
+            self.assertEqual(os.environ.get('TEST_PDA_EXISTING'), 'previo')
+        finally:
+            if old_existing is None:
+                os.environ.pop('TEST_PDA_EXISTING', None)
+            else:
+                os.environ['TEST_PDA_EXISTING'] = old_existing
+            if old_new is None:
+                os.environ.pop('TEST_PDA_KEY', None)
+            else:
+                os.environ['TEST_PDA_KEY'] = old_new
+
+        desc = describe_database_target('mysql+pymysql://simulador:ClaveSecreta123@127.0.0.1:3306/simulador_pda?charset=utf8mb4')
+        self.assertEqual(desc, 'mysql (127.0.0.1:3306/simulador_pda)')
+        self.assertNotIn('ClaveSecreta123', desc)
 
 
 if __name__ == '__main__':

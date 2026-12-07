@@ -58,19 +58,19 @@ El sistema de migraciones en `backend/migrations/` está preparado para evolucio
 3. Accesos:
    - **Aplicación web (profesores):** `http://localhost:8080` (o `http://<IP-de-la-maquina>:8080` desde el teléfono).
    - **Visor web de BD (Adminer, solo local):** `http://127.0.0.1:8081` (Servidor: `db`, Usuario/Clave/BD los definidos en `.env`).
-   - **Cliente SQL externo (MySQL Workbench / DBeaver / HeidiSQL, solo local):** host `127.0.0.1`, puerto `3306`, base de datos `simulador_pda`.
+   - **Cliente SQL externo (MySQL Workbench / DBeaver / HeidiSQL, solo local):** host `127.0.0.1`, puerto `3307` (`MYSQL_PORT`), base de datos `simulador_pda`.
    - Los datos de MySQL persisten en `./mysql_data`.
 
-*(Por seguridad, tanto el puerto `3306` de MySQL como Adminer en `8081` están enlazados exclusivamente a `127.0.0.1` en la máquina anfitriona para no quedar expuestos en la red).*
+*(Por seguridad, tanto el puerto `3307` de MySQL en Docker como Adminer en `8081` están enlazados exclusivamente a `127.0.0.1` en la máquina anfitriona para no quedar expuestos en la red).*
 
-### Ejecución local con Python (SQLite automático)
+### Ejecución local con Python (`MySQL` vía `.env` o `SQLite` automático)
 ```powershell
 npm.cmd install
 npm.cmd run build
 pip install -r requirements.txt
 python app.py
 ```
-Si no defines `DATABASE_URL`, usa automáticamente SQLite en `data/simulador.db` (también compatible con `start.bat` en Windows). Si quieres conectar Python local al MySQL de Docker, define `DATABASE_URL=mysql+pymysql://usuario:clave@127.0.0.1:3306/simulador_pda?charset=utf8mb4`.
+`python app.py` (y `start.bat`) lee automáticamente el archivo `.env` al arrancar. Si defines `DATABASE_URL` en `.env` (por ejemplo hacia tu `Local instance MySQL83` en `127.0.0.1:3306`), guardará ahí en tiempo real; si no defines `DATABASE_URL`, usa automáticamente SQLite en `data/simulador.db`.
 
 ### Desarrollo (Frontend Vite + Backend Flask)
 1. Terminal 1 (API y BD): `python app.py`

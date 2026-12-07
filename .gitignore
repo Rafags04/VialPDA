@@ -7,4 +7,9 @@ __pycache__/
 .venv/
 venv/
 .env
+.env.*
+!.env.example
+.secret_key
+*.key
+*.pem
 .DS_Store

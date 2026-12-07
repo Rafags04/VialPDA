@@ -2,8 +2,40 @@ import os
 from pathlib import Path
 import secrets
 from typing import List
+from sqlalchemy.engine import make_url
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+
+
+def load_dotenv_file(env_path: Path = ROOT_DIR / '.env') -> None:
+    """Carga variables de un archivo .env sin sobrescribir variables ya definidas."""
+    if not env_path or not env_path.is_file():
+        return
+    try:
+        content = env_path.read_text(encoding='utf-8')
+    except OSError:
+        return
+
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('export '):
+            line = line[len('export '):].strip()
+        if '=' not in line:
+            continue
+        key, raw_val = line.split('=', 1)
+        key = key.strip()
+        val = raw_val.strip()
+        if not key:
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        os.environ.setdefault(key, val)
+
+
+load_dotenv_file()
+
 DIST_DIR = ROOT_DIR / 'dist'
 CATALOG_PATH = Path(__file__).resolve().parent / 'data' / 'faltas.json'
 DEFAULT_DATA_DIR = os.environ.get('DATA_DIR', str(ROOT_DIR / 'data'))
@@ -35,6 +67,27 @@ def resolve_database_url(db_target: str = '', database_url: str = '') -> str:
     effective_path = raw_target or DEFAULT_DB_PATH
     resolved_posix = Path(effective_path).resolve().as_posix()
     return f'sqlite:///{resolved_posix}'
+
+
+def describe_database_target(db_url: str) -> str:
+    """Devuelve una descripción legible del destino de BD sin exponer credenciales."""
+    raw = str(db_url or '').strip()
+    if not raw:
+        return 'sqlite (no configurado)'
+    try:
+        parsed = make_url(raw)
+    except Exception:
+        return 'base de datos configurada'
+
+    driver = str(parsed.drivername or '')
+    if driver.startswith('mysql'):
+        host = parsed.host or 'localhost'
+        port = parsed.port or 3306
+        database = parsed.database or ''
+        return f'mysql ({host}:{port}/{database})'
+    if driver.startswith('sqlite'):
+        return f"sqlite ({parsed.database or ':memory:'})"
+    return parsed.render_as_string(hide_password=True)
 
 
 def _secret_key_dir(db_target: str) -> Path:

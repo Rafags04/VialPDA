@@ -1,4 +1,4 @@
-const CACHE = 'permiso-b-v1.0.0-mxd4tv7z';
+const CACHE = 'permiso-b-v1.0.0-mxd5843x';
 const APP_SHELL = [
   './',
   './index.html',

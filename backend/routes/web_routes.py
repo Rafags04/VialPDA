@@ -27,7 +27,7 @@ def _is_unsafe_static_path(raw_path: str) -> bool:
     if not normalized or '//' in normalized:
         return True
     for part in normalized.split('/'):
-        if part in ('', '.', '..'):
+        if not part or part.startswith('.'):
             return True
         if part.endswith(' ') or part.endswith('.'):
             return True

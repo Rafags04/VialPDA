@@ -7,6 +7,10 @@ mysql_data
 *.db-shm
 .git
 .env
+.env.*
+.secret_key
+*.key
+*.pem
 .DS_Store
 Dockerfile
 .dockerignore

@@ -102,11 +102,10 @@ INSERT IGNORE INTO schema_migrations (version, description, applied_at) VALUES
   ('002_normalize_exam_faults', 'Normalizar faltas en exam_faults y columnas resumen/evaluador en exams', CONCAT(DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%dT%H:%i:%s'), '.000Z'));
 
 -- ============================================================================
--- OPCIONAL: Crear usuario dedicado para la aplicación (recomendado)
--- Descomenta las líneas siguientes si no quieres conectar el backend con root:
+-- Usuario dedicado para la aplicación (reemplaza el marcador por la clave de tu .env)
 -- ============================================================================
--- CREATE USER IF NOT EXISTS 'simulador'@'localhost' IDENTIFIED BY 'Simulador2026!';
--- CREATE USER IF NOT EXISTS 'simulador'@'127.0.0.1' IDENTIFIED BY 'Simulador2026!';
--- GRANT ALL PRIVILEGES ON simulador_pda.* TO 'simulador'@'localhost';
--- GRANT ALL PRIVILEGES ON simulador_pda.* TO 'simulador'@'127.0.0.1';
--- FLUSH PRIVILEGES;
+CREATE USER IF NOT EXISTS 'simulador'@'localhost' IDENTIFIED BY 'REEMPLAZA_CON_LA_CLAVE_DE_TU_ENV';
+CREATE USER IF NOT EXISTS 'simulador'@'127.0.0.1' IDENTIFIED BY 'REEMPLAZA_CON_LA_CLAVE_DE_TU_ENV';
+GRANT ALL PRIVILEGES ON simulador_pda.* TO 'simulador'@'localhost';
+GRANT ALL PRIVILEGES ON simulador_pda.* TO 'simulador'@'127.0.0.1';
+FLUSH PRIVILEGES;
