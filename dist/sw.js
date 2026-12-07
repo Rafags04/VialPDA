@@ -1,4 +1,4 @@
-const CACHE = 'permiso-b-v0.6.0-mwxdx14y';
+const CACHE = 'permiso-b-v1.0.0-mxd2bsma';
 const APP_SHELL = [
   './',
   './index.html',
@@ -6,10 +6,9 @@ const APP_SHELL = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/apple-touch-icon.png'
-  ,'./assets/index-BcyMy8dm.css'
-  ,'./assets/index-CyCccqOl.js'
-  ,'./assets/pdf-ButdBXhN.js'
-  ,'./assets/index.es-DC5MKCcA.js'
+  ,'./assets/index-CZWyiArF.css'
+  ,'./assets/index-CcvOYLer.js'
+  ,'./assets/pdfService-CE4QooUB.js'
 ];
 
 self.addEventListener('install', (event) => {
@@ -35,6 +34,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
+  // No interceptar nunca llamadas de API ni healthcheck
+  if (url.pathname.startsWith('/api/') || url.pathname === '/api' || url.pathname === '/health') {
+    return;
+  }
+
   // Navegaciones HTML: Network-First para recibir nuevas versiones siempre que haya cobertura
   if (request.mode === 'navigate') {
     event.respondWith(
@@ -51,17 +55,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Recursos estáticos del mismo origen: Cache-First con actualización en caché si no estaba
+  // Recursos estáticos del mismo origen: Cache-First con respuesta segura si no hay red (Bug #11)
   event.respondWith(
     caches.match(request).then((cached) => {
       if (cached) return cached;
-      return fetch(request).then((response) => {
-        if (response && response.ok && response.type === 'basic') {
-          const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put(request, copy));
-        }
-        return response;
-      });
+      return fetch(request)
+        .then((response) => {
+          if (response && response.ok && response.type === 'basic') {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => new Response('Recurso no disponible sin conexión', {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        }));
     })
   );
 });

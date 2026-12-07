@@ -1,0 +1,546 @@
+import { levelName } from '../models/rules.js';
+import { friendlyError } from '../models/userErrors.js';
+import { localTodayIso, validateImportFile, validateSimulationForPdf } from '../models/validation.js';
+import { apiClient } from '../services/apiClient.js';
+import { initServiceWorker } from '../services/deviceService.js';
+import { downloadJson, exportSimulationCsv, safeFileSlug } from '../services/exportService.js';
+
+export class AppController {
+  constructor(model, view, timerController) {
+    this.model = model;
+    this.view = view;
+    this.timers = timerController;
+  }
+
+  async init() {
+    this.bindEvents();
+    try {
+      await this.model.init();
+      this.renderAndSync();
+      initServiceWorker();
+    } catch (error) {
+      const friendly = friendlyError(error, 'init');
+      this.view.renderStartupError(friendly);
+    }
+  }
+
+  renderAndSync({ scrollTop = false } = {}) {
+    this.view.render(this.model);
+    this.view.updateTimerDisplays(this.model);
+    this.timers.sync();
+    if (scrollTop) window.scrollTo(0, 0);
+  }
+
+  showUserError(error, context = 'general') {
+    console.error(error);
+    const friendly = friendlyError(error, context);
+    this.model.setUserAlert(friendly.title, friendly.message, { type: 'error', code: friendly.code });
+    this.renderAndSync();
+  }
+
+  async handleImportFile(input) {
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      validateImportFile(file);
+      const text = await file.text();
+      const payload = JSON.parse(text);
+      const result = await this.model.importBackupJson(payload);
+      const skipped = result.skipped ? ` (${result.skipped} omitidas)` : '';
+      this.view.showToast(
+        this.model,
+        `Importados ${result.importedStudents} alumnos y ${result.importedExams} exámenes${skipped}`
+      );
+      this.renderAndSync();
+    } catch (error) {
+      this.showUserError(error, 'import');
+    } finally {
+      input.value = '';
+    }
+  }
+
+  async handlePdfExport(examId, { share = false } = {}) {
+    const sim = await this.model.resolveExamById(examId);
+    if (!sim) {
+      this.model.setUserAlert('Examen no disponible', 'No se ha encontrado el examen para exportar.', { code: 'NO_ACTIVE_SIMULATION' });
+      this.renderAndSync();
+      return;
+    }
+
+    try {
+      const warnings = validateSimulationForPdf(sim);
+      if (warnings.length) {
+        const ok = window.confirm(`${warnings.join(' ')} ¿Generar el PDF igualmente?`);
+        if (!ok) return;
+      }
+      this.model.state.busyExamId = sim.id;
+      this.renderAndSync();
+
+      const { downloadSimulationPdf, shareSimulationPdf } = await import('../services/pdfService.js');
+      if (share) {
+        const outcome = await shareSimulationPdf(sim, this.model.state.catalogById);
+        this.view.showToast(this.model, outcome === 'shared' ? 'PDF compartido' : 'PDF descargado');
+      } else {
+        downloadSimulationPdf(sim, this.model.state.catalogById);
+        this.view.showToast(this.model, 'PDF descargado');
+      }
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+      this.showUserError(error, 'pdf');
+    } finally {
+      this.model.state.busyExamId = null;
+      this.renderAndSync();
+    }
+  }
+
+  async handleAction(target) {
+    const action = target.dataset.action;
+    if (!action) return;
+    const state = this.model.state;
+
+    if (action === 'clear-alert') {
+      if (this.model.clearUserAlert()) this.renderAndSync();
+      return;
+    }
+    this.model.clearUserAlert();
+
+    if (action === 'go-students') {
+      await this.model.refreshStudents();
+      state.screen = 'students';
+      state.openFault = null;
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'back-to-student') {
+      const stuId = state.selectedStudent?.id || state.current?.studentId;
+      if (stuId) await this.model.openStudentDetail(stuId);
+      else {
+        await this.model.refreshStudents();
+        state.screen = 'students';
+      }
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'leave-exam') {
+      const msg = await this.model.leaveCurrentExamToStudent();
+      if (msg) this.view.showToast(this.model, msg);
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'save-and-finish') {
+      await this.model.finalizeCurrentExam();
+      this.view.showToast(this.model, 'Examen guardado en la ficha del alumno');
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'toggle-new-student') {
+      state.showNewStudentForm = !state.showNewStudentForm;
+      this.renderAndSync();
+      if (state.showNewStudentForm) this.view.root.querySelector('#new-student-name')?.focus();
+      return;
+    }
+
+    if (action === 'open-new-student') {
+      state.showNewStudentForm = true;
+      this.renderAndSync();
+      this.view.root.querySelector('#new-student-name')?.focus();
+      return;
+    }
+
+    if (action === 'toggle-backups') {
+      state.showBackupsBar = !state.showBackupsBar;
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'toggle-student-edit') {
+      state.showStudentEdit = !state.showStudentEdit;
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'clear-student-query') {
+      state.studentQuery = '';
+      this.renderAndSync();
+      this.view.root.querySelector('#student-search-input')?.focus();
+      return;
+    }
+
+    if (action === 'create-student' || action === 'create-student-and-exam') {
+      const startExam = action === 'create-student-and-exam';
+      const check = await this.model.createStudent({ startExam });
+      if (check.duplicateCandidate) {
+        const proceed = window.confirm(`Ya existe un alumno llamado «${check.duplicateCandidate.name}». ¿Crear otra ficha igualmente?`);
+        if (!proceed) return;
+        await this.model.commitCreateStudent({ startExam });
+      } else if (!check.created) {
+        this.renderAndSync();
+        return;
+      }
+      this.view.showToast(this.model, startExam ? 'Alumno creado · Nuevo examen' : 'Alumno creado');
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'delete-student') {
+      const stu = state.selectedStudent;
+      if (!stu || stu.id !== target.dataset.id) return;
+      const count = state.studentExams.length;
+      const msg = count
+        ? `¿Eliminar al alumno «${stu.name}» y sus ${count} examen(es) asociados? Esta acción no se puede deshacer.`
+        : `¿Eliminar la ficha del alumno «${stu.name}»?`;
+      if (!window.confirm(msg)) return;
+      await this.model.deleteSelectedStudent(stu.id);
+      this.view.showToast(this.model, 'Alumno eliminado');
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'view-student') {
+      await this.model.openStudentDetail(target.dataset.id);
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'new-exam-student') {
+      const student = await this.model.startNewExamForStudent(target.dataset.id);
+      this.view.showToast(this.model, `Nuevo examen: ${student.name}`);
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'edit-simulation') {
+      await this.model.loadExamForEdit(target.dataset.id);
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'open-acta') {
+      await this.model.openExamActa(target.dataset.id);
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'pdf-exam') return this.handlePdfExport(target.dataset.id, { share: false });
+    if (action === 'share-pdf-exam') return this.handlePdfExport(target.dataset.id, { share: true });
+
+    if (action === 'csv-exam') {
+      const sim = await this.model.resolveExamById(target.dataset.id);
+      if (sim) {
+        exportSimulationCsv(sim, state.catalogById);
+        this.view.showToast(this.model, 'Archivo CSV descargado');
+      }
+      return;
+    }
+
+    if (action === 'json-exam') {
+      const sim = await this.model.resolveExamById(target.dataset.id);
+      if (sim) {
+        downloadJson(sim, `Examen_${safeFileSlug(sim.studentName)}_${sim.date || localTodayIso()}.json`);
+        this.view.showToast(this.model, 'Archivo JSON descargado');
+      }
+      return;
+    }
+
+    if (action === 'export-student-json') {
+      const data = await apiClient.exportStudent(target.dataset.id);
+      const stuName = data?.students?.[0]?.name || 'alumno';
+      downloadJson(data, `Expediente_${safeFileSlug(stuName)}_${localTodayIso()}.json`);
+      this.view.showToast(this.model, 'Expediente del alumno exportado');
+      return;
+    }
+
+    if (action === 'export-all') {
+      try {
+        const data = await apiClient.exportBackup();
+        downloadJson(data, `Respaldo_Alumnos_PermisoB_${localTodayIso()}.json`);
+        this.view.showToast(this.model, 'Copia completa descargada');
+      } catch (error) {
+        this.showUserError(error, 'export');
+      }
+      return;
+    }
+
+    if (action === 'delete') {
+      if (!window.confirm('¿Borrar definitivamente este examen de la ficha del alumno?')) return;
+      await this.model.deleteExamById(target.dataset.id);
+      this.view.showToast(this.model, 'Examen borrado');
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'print') {
+      window.print();
+      return;
+    }
+
+    if (action === 'toggle-header-meta') {
+      state.showHeaderMeta = !state.showHeaderMeta;
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'toggle-timers') {
+      state.showTimersDrawer = !state.showTimersDrawer;
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'toggle-block-grid') {
+      state.showBlockGrid = !state.showBlockGrid;
+      this.view.updateBlockMatrixAndCatalog(this.model);
+      return;
+    }
+
+    if (action === 'select-block') {
+      const blk = target.dataset.block;
+      state.selectedBlock = (state.selectedBlock === blk && blk !== 'ALL') ? 'ALL' : blk;
+      this.view.updateBlockMatrixAndCatalog(this.model);
+      return;
+    }
+
+    if (action === 'filter') {
+      state.filter = target.dataset.filter;
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'clear-fault-query') {
+      state.query = '';
+      this.renderAndSync();
+      this.view.root.querySelector('#catalog-search-input')?.focus();
+      return;
+    }
+
+    if (action === 'reset-fault-filters') {
+      state.query = '';
+      state.filter = 'ALL';
+      state.selectedBlock = 'ALL';
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'open-fault') {
+      state.openFault = Number(target.dataset.id);
+      this.renderAndSync();
+      this.view.root.querySelector('#fault-note')?.focus();
+      return;
+    }
+
+    if (action === 'close-sheet') {
+      state.openFault = null;
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'quick-add-fault') {
+      const item = await this.model.addFault(target.dataset.id);
+      if (item) {
+        this.view.showToast(this.model, `+${item.code} [${item.tipo}] anotada`);
+        this.view.updateSheetFaultPartials(this.model);
+      }
+      return;
+    }
+
+    if (action === 'decrement-fault') {
+      const res = await this.model.decrementFault(target.dataset.id);
+      if (res) {
+        this.view.showToast(this.model, `−${res.item?.code || ''} [${res.removed.tipo}] retirada`);
+        this.view.updateSheetFaultPartials(this.model);
+      }
+      return;
+    }
+
+    if (action === 'add-fault-continue') {
+      const note = this.view.root.querySelector('#fault-note')?.value?.trim() || '';
+      const item = await this.model.addFault(target.dataset.id, { note });
+      if (item) {
+        this.view.showToast(this.model, `+${item.code} [${item.tipo}] (${levelName(item.tipo)}) anotada`);
+        this.renderAndSync();
+      }
+      return;
+    }
+
+    if (action === 'remove-fault') {
+      const index = Number(target.dataset.index);
+      const removed = await this.model.removeFaultAt(index);
+      if (removed) {
+        if (state.screen === 'sheet') this.view.updateSheetFaultPartials(this.model);
+        else this.renderAndSync();
+      }
+      return;
+    }
+
+    if (action === 'clear-current') {
+      if (!state.current?.faults?.length) return;
+      if (!window.confirm('¿Anular todas las faltas anotadas en este examen?')) return;
+      await this.model.clearCurrentFaults();
+      this.view.updateSheetFaultPartials(this.model);
+      return;
+    }
+
+    if (action === 'timer-start') return this.timers.startStopwatch(target.dataset.timer);
+    if (action === 'timer-pause') return this.timers.pauseStopwatch(target.dataset.timer);
+    if (action === 'timer-reset') return this.timers.resetStopwatch(target.dataset.timer);
+    if (action === 'timer-save-record') return this.timers.saveParkingLap();
+    if (action === 'remove-time-record') return this.timers.removeParkingLap(target.dataset.id);
+
+    if (action === 'set-countdown') return this.timers.setCountdownPreset(target.dataset.minutes);
+    if (action === 'countdown-start') return this.timers.startCountdown();
+    if (action === 'countdown-pause') return this.timers.pauseCountdown();
+    if (action === 'countdown-reset') return this.timers.resetCountdown();
+  }
+
+  bindEvents() {
+    const root = this.view.root;
+
+    root.addEventListener('input', (event) => {
+      const target = event.target;
+
+      if (target.dataset.field && this.model.state.current) {
+        this.model.state.current[target.dataset.field] = target.value;
+        this.model.scheduleExamSave((err) => this.showUserError(err, 'save'));
+      }
+
+      if (target.dataset.studentDraft) {
+        this.model.updateStudentDraftField(target.dataset.studentDraft, target.value);
+      }
+
+      if (target.dataset.studentField) {
+        this.model.updateSelectedStudentLocal(target.dataset.studentField, target.value);
+        this.view.updateStudentHeaderPreview(this.model.state.selectedStudent, this.model.state.studentExams);
+        this.model.scheduleStudentSave(
+          target.dataset.id,
+          (res) => {
+            if (res?.saved) this.view.updateStudentHeaderPreview(res.student, this.model.state.studentExams);
+          },
+          (err) => this.showUserError(err, 'save')
+        );
+      }
+
+      if (target.dataset.timerInput) {
+        this.timers.handleTimerInput(target, { immediate: false });
+      }
+
+      if (target.dataset.search === 'faults') {
+        this.model.state.query = target.value;
+        this.view.updateCatalogList(this.model);
+        this.view.updateSearchClearButton(target);
+      } else if (target.dataset.search === 'students') {
+        this.model.state.studentQuery = target.value;
+        this.view.updateStudentList(this.model);
+        this.view.updateSearchClearButton(target);
+      }
+    });
+
+    root.addEventListener('change', async (event) => {
+      const target = event.target;
+      try {
+        if (target.dataset.field && this.model.state.current) {
+          this.model.state.current[target.dataset.field] = target.value;
+          await this.model.persistCurrentExam({ immediate: true });
+        }
+
+        if (target.dataset.studentField) {
+          this.model.updateSelectedStudentLocal(target.dataset.studentField, target.value);
+          const res = await this.model.persistStudentField(target.dataset.id, { immediate: true });
+          if (res?.restoredName !== undefined && target.dataset.studentField === 'name') {
+            target.value = res.restoredName;
+            this.renderAndSync();
+            return;
+          }
+          if (res?.student) {
+            this.view.updateStudentHeaderPreview(res.student, this.model.state.studentExams);
+          }
+        }
+
+        if (target.dataset.timerInput) {
+          this.timers.handleTimerInput(target, { immediate: true });
+        }
+
+        if (target.dataset.import === 'json') {
+          await this.handleImportFile(target);
+        }
+
+        if (target.dataset.toggle === 'wake-lock') {
+          this.model.setWakeLockEnabled(Boolean(target.checked));
+          this.timers.sync();
+          this.view.showToast(
+            this.model,
+            this.model.state.wakeLockEnabled ? 'Pantalla activa fijada' : 'Bloqueo normal de pantalla'
+          );
+        }
+      } catch (error) {
+        this.showUserError(error, 'general');
+      }
+    });
+
+    root.addEventListener('toggle', (event) => {
+      const details = event.target;
+      if (!(details instanceof HTMLDetailsElement)) return;
+
+      if (details.classList.contains('marked-strip')) {
+        this.model.state.showMarkedFaults = details.open;
+        return;
+      }
+
+      if (details.classList.contains('dgt-block')) {
+        const state = this.model.state;
+        if (state.query.trim() || state.filter !== 'ALL' || state.selectedBlock !== 'ALL') return;
+        const block = details.dataset.block;
+        if (!block) return;
+        if (details.open) state.openBlocks.add(block);
+        else state.openBlocks.delete(block);
+      }
+    }, true);
+
+    root.addEventListener('click', (event) => {
+      const target = event.target.closest('[data-action]');
+      if (!target) return;
+      const tag = target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'LABEL') return;
+      event.preventDefault();
+      this.handleAction(target).catch((error) => this.showUserError(error, 'general'));
+    });
+
+    root.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        const row = event.target.closest('.dir-row[data-action]');
+        if (row && event.target === row) {
+          event.preventDefault();
+          this.handleAction(row).catch((error) => this.showUserError(error, 'general'));
+        }
+      }
+    });
+
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && this.model.state.openFault) {
+        this.model.state.openFault = null;
+        this.renderAndSync();
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        this.view.updateTimerDisplays(this.model);
+      }
+      this.timers.sync();
+    });
+
+    window.addEventListener('pagehide', () => {
+      this.model.flushActiveExamKeepalive();
+    });
+
+    window.addEventListener('error', (event) => {
+      this.showUserError(event.error || event.message, 'general');
+    });
+
+    window.addEventListener('unhandledrejection', (event) => {
+      this.showUserError(event.reason, 'general');
+    });
+  }
+}

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { countFaults, evaluateSimulation, levelName } from '../src/rules.js';
+import { countFaults, evaluateSimulation, levelName } from '../frontend/src/models/rules.js';
 import {
   extractSimulationsFromImport,
   formatDateEs,
@@ -14,11 +14,11 @@ import {
   validateCatalog,
   validateCountdownMinutes,
   validateSimulationForPdf
-} from '../src/validation.js';
+} from '../frontend/src/models/validation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
-const catalog = JSON.parse(fs.readFileSync(path.join(root, 'src/data/faltas.json'), 'utf8'));
+const catalog = JSON.parse(fs.readFileSync(path.join(root, 'backend/data/faltas.json'), 'utf8'));
 
 let passed = 0;
 let failed = 0;
@@ -131,6 +131,19 @@ test('Validación PDF avisa si falta alumno', () => {
 test('Importación acepta copia con simulations', () => {
   const { simulations } = extractSimulationsFromImport({ simulations: [{ id: 'sim_1', faults: [] }] });
   assertEqual(simulations.length, 1);
+});
+
+test('Importación acepta examen individual exportado desde Acta', () => {
+  const { simulations, students } = extractSimulationsFromImport({
+    id: 'sim_single',
+    studentName: 'Alumno Prueba',
+    date: '2026-12-01',
+    faults: [],
+    status: 'finalized'
+  });
+  assertEqual(simulations.length, 1);
+  assertEqual(students.length, 0);
+  assertEqual(simulations[0].id, 'sim_single');
 });
 
 test('Importación rechaza formato incompatible', () => {

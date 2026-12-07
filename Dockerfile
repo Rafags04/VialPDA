@@ -1,28 +1,37 @@
-# Etapa de construcción y verificación (Frontend)
+# Etapa 1: Verificación y compilación del Frontend (Vite)
 FROM node:20-alpine AS build
 WORKDIR /app
 
 COPY package*.json ./
 RUN npm ci
 
-COPY . .
-RUN npm run check
+COPY vite.config.js ./
+COPY frontend ./frontend
+COPY backend/data/faltas.json ./backend/data/faltas.json
+COPY test/run-tests.mjs ./test/run-tests.mjs
 
-# Etapa de producción (Servidor WSGI Gunicorn + Flask)
+RUN npm run test && npm run build
+
+# Etapa 2: Producción (Backend Flask + SQLite + Gunicorn)
 FROM python:3.11-slim
 WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=8080
+    PORT=8080 \
+    DB_PATH=/app/data/simulador.db
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && \
-    adduser --disabled-password --gecos "" --uid 10001 appuser
+    adduser --disabled-password --gecos "" --uid 10001 appuser && \
+    mkdir -p /app/data && \
+    chown -R appuser:appuser /app/data
 
 COPY --from=build /app/dist /app/dist
+COPY backend ./backend
 COPY app.py .
 
+VOLUME ["/app/data"]
 USER appuser
 EXPOSE 8080
 

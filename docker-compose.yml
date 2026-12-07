@@ -5,5 +5,9 @@ services:
       dockerfile: Dockerfile
     ports:
       - "8080:8080"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - DB_PATH=/app/data/simulador.db
     container_name: simulador-pda
     restart: unless-stopped

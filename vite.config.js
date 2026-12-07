@@ -13,11 +13,11 @@ function injectServiceWorkerManifest() {
 
       const coreAssets = Object.keys(bundle)
         .filter((file) => file.startsWith('assets/') && (file.endsWith('.js') || file.endsWith('.css')))
-        .filter((file) => !file.includes('html2canvas') && !file.includes('purify'))
+        .filter((file) => !file.includes('html2canvas') && !file.includes('purify') && !file.includes('index.es'))
         .map((file) => `  ,'./${file}'`)
         .join('\n');
 
-      const version = `permiso-b-v0.6.0-${Date.now().toString(36)}`;
+      const version = `permiso-b-v1.0.0-${Date.now().toString(36)}`;
       let swContent = fs.readFileSync(swPath, 'utf8');
       swContent = swContent
         .replace('__SW_CACHE_VERSION__', version)
@@ -28,6 +28,18 @@ function injectServiceWorkerManifest() {
 }
 
 export default defineConfig({
+  root: 'frontend',
   base: './',
+  publicDir: 'public',
+  build: {
+    outDir: '../dist',
+    emptyOutDir: true
+  },
+  server: {
+    proxy: {
+      '/api': 'http://127.0.0.1:8080',
+      '/health': 'http://127.0.0.1:8080'
+    }
+  },
   plugins: [injectServiceWorkerManifest()]
 });

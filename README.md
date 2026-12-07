@@ -1,136 +1,57 @@
-# Simulador permiso B - PWA preliminar
+# Registro PDA · Examen Práctico Permiso B
 
-Proyecto preliminar funcional para registrar faltas de simulaciones del examen práctico del permiso B desde móvil, especialmente iPhone.
+Aplicación web mobile-first para profesores de autoescuela, diseñada como una **Hoja de Calificación Digital (estilo PDA examinador)** con arquitectura **Backend + Frontend separada bajo el patrón Modelo-Vista-Controlador (MVC)** y base de datos **SQLite** compartida entre dispositivos.
 
-## Qué incluye
+## Arquitectura MVC
 
-- App web mobile-first.
-- Catálogo de faltas separado en `src/data/faltas.json`.
-- Buscador y filtros por leve, deficiente y eliminatoria.
-- Cálculo automático de APTO / NO APTO.
-- Historial local con IndexedDB.
-- Cronómetro general de examen.
-- Cronómetro de maniobra, pensado para aparcamiento/cambio de sentido.
-- Temporizador configurable para examen temporizado.
-- Tiempos guardados dentro de cada simulación e incluidos en el PDF.
-- Exportación de informe PDF.
-- Exportación e importación de copias JSON.
-- PWA con `manifest.webmanifest` y `service worker`.
-- Preparado para despliegue con **Docker** y **Flask** (Python).
+### Backend (`backend/` — Python, Flask + SQLite)
+- `backend/config.py`: rutas de proyecto, `dist/`, catálogo y `DB_PATH`.
+- `backend/database.py`: conexión SQLite (`WAL` y claves foráneas) y esquema (`students`, `exams`, `settings`).
+- `backend/models/`:
+  - `rules.py`: cómputo oficial DGT (`APTO` / `NO APTO`: 1E, 2D, 1D+5L, 10L).
+  - `catalog_model.py`: fuente única de verdad (`backend/data/faltas.json`) con códigos jerárquicos (`01.01`–`15.08`).
+  - `student_model.py`: CRUD de alumnos y resúmenes de exámenes.
+  - `exam_model.py`: CRUD de exámenes, saneamiento de faltas/cronómetros y ordenación cronológica.
+- `backend/controllers/`: lógica de casos de uso (`student_controller.py`, `exam_controller.py`, `catalog_controller.py`, `backup_controller.py`).
+- `backend/routes/`: endpoints REST (`api_routes.py` en `/api/*`) y servido SPA/PWA con control de caché (`web_routes.py`).
 
-## Cambios de esta versión
+### Frontend (`frontend/` — Vite + JavaScript modular)
+- `frontend/src/models/`: estado reactivo (`appModel.js`), reglas DGT (`rules.js`), validaciones (`validation.js`) y errores amigables (`userErrors.js`).
+- `frontend/src/views/`: vistas puras desacopladas (`studentsView.js`, `studentDetailView.js`, `examSheetView.js`, `actaView.js`, `headerView.js`, `appView.js`).
+- `frontend/src/controllers/`: controladores de eventos (`appController.js`) y cronómetros (`timerController.js`).
+- `frontend/src/services/`: cliente REST (`apiClient.js`), generación de informes PDF (`pdfService.js`), CSV/JSON (`exportService.js`) y utilidades del dispositivo (`deviceService.js`).
 
-- Corregido el problema por el que el campo Alumno/a perdía el foco al escribir.
-- Añadidos cronómetros y temporizador en la pantalla Simulación.
-- Añadidos tiempos al resumen y al PDF.
+## Flujo de uso
 
-## Forma rápida de desplegar con Docker
+1. **Lista de alumnos**: al entrar, el profesor ve su directorio de alumnos, puede dar de alta uno nuevo o buscar existentes.
+2. **Ficha del alumno**: al elegir un alumno se muestran todos sus exámenes realizados (ordenados por fecha) listos para **Descargar PDF**, **Compartir PDF**, **Ver acta / Imprimir** o **CSV**.
+3. **Evaluación (`+ Nuevo examen`)**: hoja única con barra fija superior (`L | D | E`, `APTO / NO APTO`, cronómetro), relojes de maniobra/cuenta atrás (25 min) y los 15 bloques con botonera rápida `[ − ] [ + ]`.
+4. **Guardar examen**: consolida los tiempos y vuelve al historial del alumno.
 
-Requisito: tener Docker instalado.
+## Ejecución y despliegue
 
-1. Entra en la carpeta del proyecto.
-2. Ejecuta el siguiente comando para construir y levantar la aplicación:
-
+### Producción / Red local con Docker (recomendado)
 ```bash
 docker compose up -d --build
 ```
+- Abre `http://localhost:8080` en el equipo o `http://<IP-de-la-maquina>:8080` desde el teléfono.
+- La base de datos SQLite persiste en `./data/simulador.db` mediante volumen Docker.
 
-3. Abre en tu navegador la siguiente dirección:
-
-```text
-http://localhost:8080
-```
-
-Para probar desde un iPhone u otro dispositivo de tu red local, conecta el dispositivo a la misma Wi-Fi y abre en el navegador la IP de tu equipo:
-
-```text
-http://192.168.x.x:8080
-```
-
-Nota: en red local por HTTP sirve para probar. Para instalación PWA completa y funcionamiento offline fiable en iPhone, se recomienda publicarla en HTTPS o utilizar túneles seguros.
-
-## Forma de desarrollo
-
-Si quieres modificar el código fuente:
-
-```bash
+### Ejecución local con Python (Flask)
+```powershell
 npm.cmd install
-npm.cmd run dev
-```
-
-En PowerShell, si `npm` da error por políticas de ejecución, usa siempre `npm.cmd`.
-
-Para generar la versión publicable:
-
-```bash
 npm.cmd run build
+pip install -r requirements.txt
+python app.py
 ```
+*(En Windows también puedes ejecutar `start.bat` directamente).*
 
-La web final se genera en:
+### Desarrollo (Frontend Vite + Backend Flask)
+1. Terminal 1 (API y SQLite): `python app.py`
+2. Terminal 2 (Vite con proxy `/api` -> `:8080`): `npm.cmd run dev`
 
-```text
-dist/
+## Tests y verificación
+```powershell
+npm.cmd run check
 ```
-
-## Ejecución local con Flask (sin Docker)
-
-Requisitos: Tener instalado Python y Node.js.
-
-1. Instala dependencias y compila la aplicación frontend:
-   ```bash
-   npm.cmd install
-   npm.cmd run build
-   ```
-2. Instala los requerimientos de Python:
-   ```bash
-   pip install -r requirements.txt
-   ```
-3. Inicia el servidor de Flask:
-   ```bash
-   python app.py
-   ```
-   *Nota para Windows:* También puedes simplemente ejecutar el archivo `start.bat` haciendo doble clic sobre él.
-
-4. Abre en tu navegador la dirección:
-   ```text
-   http://localhost:8080
-   ```
-
-## Publicar en web
-
-La carpeta que hay que subir es `dist/`.
-
-Opciones sencillas:
-
-- Netlify Drop: arrastrar `dist/`.
-- Vercel: conectar repositorio y usar `npm run build` con salida `dist`.
-- Cloudflare Pages: build command `npm run build`, output directory `dist`.
-- VPS propio: servir `dist/` con Nginx, Caddy o Apache.
-
-## Instalar en iPhone como app
-
-1. Publica la carpeta `dist/` en una URL HTTPS.
-2. Abre la URL en Safari del iPhone.
-3. Pulsa Compartir.
-4. Pulsa Añadir a pantalla de inicio.
-5. Activa Abrir como app web si aparece.
-6. Pulsa Añadir.
-
-La app quedará como un icono en la pantalla de inicio.
-
-## Datos y privacidad
-
-La versión actual guarda los datos localmente en el navegador/dispositivo mediante IndexedDB. Si borras los datos del sitio desde Safari/Chrome o limpias datos del navegador, puedes perder el historial. Usa Ajustes > Exportar todo para generar una copia JSON.
-
-## Archivos principales
-
-```text
-src/main.js          Interfaz y navegación
-src/db.js            IndexedDB
-src/rules.js         Reglas de apto/no apto
-src/pdf.js           Generación de PDF
-src/data/faltas.json Catálogo de faltas
-public/sw.js         Service worker
-public/manifest.webmanifest Configuración PWA
-dist/                Versión construida lista para publicar
-```
+Ejecuta los tests unitarios de reglas/validación (`test/run-tests.mjs`), los tests de integración del backend MVC (`test/test_backend.py`) y compila `dist/`.
