@@ -1,8 +1,15 @@
+from importlib.metadata import version as pkg_version
+import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
+from sqlalchemy import text
 
 from backend import create_app
+from backend.database import dispose_engine, get_connection, init_db
+from backend.migrations import MIGRATIONS, m001_initial_schema, m002_normalize_exam_faults
+from backend.security import LoginRateLimiter
 
 
 class BackendMvcTestCase(unittest.TestCase):
@@ -36,6 +43,7 @@ class BackendMvcTestCase(unittest.TestCase):
         self.admin_id = setup_res.get_json()['user']['id']
 
     def tearDown(self):
+        dispose_engine(self.db_path)
         self.tmp.cleanup()
 
     def _headers(self, token=None):
@@ -44,7 +52,7 @@ class BackendMvcTestCase(unittest.TestCase):
     def test_health_and_catalog(self):
         res_health = self.client.get('/health')
         self.assertEqual(res_health.status_code, 200)
-        self.assertEqual(res_health.get_json(), {'status': 'ok', 'database': 'ok'})
+        self.assertEqual(res_health.get_json(), {'status': 'ok', 'database': 'ok', 'dialect': 'sqlite'})
 
         res_cat = self.client.get('/api/catalog')
         self.assertEqual(res_cat.status_code, 200)
@@ -190,7 +198,10 @@ class BackendMvcTestCase(unittest.TestCase):
         for path in ('/api/students', '/api/exams', '/api/catalog', '/api/backup/export', '/api/users'):
             r = anon.get(path)
             self.assertEqual(r.status_code, 401, f'{path} debe exigir autenticación')
-            self.assertEqual(r.headers.get('Cache-Control'), 'no-store')
+            self.assertEqual(r.headers.get('Cache-Control'), 'no-store, private')
+            self.assertIn('Cookie', r.headers.get('Vary', ''))
+            self.assertEqual(r.headers.get('Cross-Origin-Opener-Policy'), 'same-origin')
+            self.assertEqual(r.headers.get('Cross-Origin-Resource-Policy'), 'same-origin')
 
         # /api/auth/me no filtra datos y marca needsSetup=False
         me = anon.get('/api/auth/me').get_json()
@@ -265,20 +276,243 @@ class BackendMvcTestCase(unittest.TestCase):
         self.assertEqual(last_del.status_code, 400)
 
     def test_allowed_ips_filter(self):
+        restricted_db = str(self.root_tmp / 'restricted.db')
         restricted_app = create_app({
             'TESTING': True,
-            'DB_PATH': str(self.root_tmp / 'restricted.db'),
+            'DB_PATH': restricted_db,
             'DIST_DIR': str(self.dist_dir),
             'ALLOWED_IPS': ['10.0.0.0/8'],
         })
-        c = restricted_app.test_client()
+        try:
+            c = restricted_app.test_client()
 
-        blocked = c.get('/api/auth/me', environ_base={'REMOTE_ADDR': '127.0.0.1'})
-        self.assertEqual(blocked.status_code, 403)
-        self.assertEqual(blocked.get_json()['code'], 'IP_FORBIDDEN')
+            blocked = c.get('/api/auth/me', environ_base={'REMOTE_ADDR': '127.0.0.1'})
+            self.assertEqual(blocked.status_code, 403)
+            self.assertEqual(blocked.get_json()['code'], 'IP_FORBIDDEN')
 
-        allowed = c.get('/api/auth/me', environ_base={'REMOTE_ADDR': '10.20.30.40'})
-        self.assertEqual(allowed.status_code, 200)
+            allowed = c.get('/api/auth/me', environ_base={'REMOTE_ADDR': '10.20.30.40'})
+            self.assertEqual(allowed.status_code, 200)
+        finally:
+            dispose_engine(restricted_db)
+
+    def test_schema_migrations_and_normalized_exam_faults(self):
+        # Migraciones aplicadas e idempotencia
+        with get_connection(self.db_path) as conn:
+            migs = [
+                r['version']
+                for r in conn.execute(text('SELECT version FROM schema_migrations ORDER BY version ASC')).mappings().fetchall()
+            ]
+        self.assertEqual(migs, [entry[0] for entry in MIGRATIONS])
+        self.assertEqual(init_db(self.db_path), [])
+
+        sid = self.client.post('/api/students', json={'name': 'Ruiz, Carlos'}, headers=self._headers()).get_json()['student']['id']
+        ex_res = self.client.post('/api/exams', json={
+            'studentId': sid,
+            'date': '2026-12-06',
+            'zone': 'Circuito Norte',
+            'faults': [
+                {'faultId': 1, 'tipo': 'L', 'note': 'Espejo interior'},
+                {'faultId': 6, 'tipo': 'E', 'note': 'Bordillo'},
+            ],
+            'timers': {'exam': {'elapsedMs': 42000, 'running': False}},
+            'status': 'finalized',
+        }, headers=self._headers())
+        self.assertEqual(ex_res.status_code, 201)
+        eid = ex_res.get_json()['exam']['id']
+        self.assertEqual(ex_res.get_json()['exam']['evaluatorUserId'], self.admin_id)
+
+        with get_connection(self.db_path) as conn:
+            exam_row = conn.execute(
+                text(
+                    'SELECT evaluator_user_id, result, leves_count, deficientes_count, '
+                    'eliminatorias_count, total_faults, exam_duration_ms FROM exams WHERE id = :id'
+                ),
+                {'id': eid},
+            ).mappings().fetchone()
+            fault_rows = conn.execute(
+                text(
+                    'SELECT position, catalog_fault_id, fault_code, severity, note '
+                    'FROM exam_faults WHERE exam_id = :eid ORDER BY position ASC'
+                ),
+                {'eid': eid},
+            ).mappings().fetchall()
+
+        self.assertEqual(exam_row['evaluator_user_id'], self.admin_id)
+        self.assertEqual(exam_row['result'], 'NO APTO')
+        self.assertEqual(exam_row['leves_count'], 1)
+        self.assertEqual(exam_row['deficientes_count'], 0)
+        self.assertEqual(exam_row['eliminatorias_count'], 1)
+        self.assertEqual(exam_row['total_faults'], 2)
+        self.assertEqual(exam_row['exam_duration_ms'], 42000)
+
+        self.assertEqual(len(fault_rows), 2)
+        self.assertEqual(fault_rows[0]['position'], 0)
+        self.assertEqual(fault_rows[0]['catalog_fault_id'], 1)
+        self.assertEqual(fault_rows[0]['fault_code'], '01.01')
+        self.assertEqual(fault_rows[0]['severity'], 'L')
+        self.assertEqual(fault_rows[0]['note'], 'Espejo interior')
+        self.assertEqual(fault_rows[1]['severity'], 'E')
+
+        # Actualizar faltas reemplaza exam_faults y recalcula resumen
+        upd = self.client.put(f'/api/exams/{eid}', json={
+            'faults': [{'faultId': 2, 'tipo': 'L'}],
+        }, headers=self._headers())
+        self.assertEqual(upd.status_code, 200)
+        self.assertEqual(upd.get_json()['exam']['evaluation']['result'], 'APTO')
+
+        with get_connection(self.db_path) as conn:
+            after_upd = conn.execute(
+                text('SELECT catalog_fault_id FROM exam_faults WHERE exam_id = :eid'),
+                {'eid': eid},
+            ).mappings().fetchall()
+            self.assertEqual([r['catalog_fault_id'] for r in after_upd], [2])
+
+        # Borrar alumno elimina en cascada examenes y exam_faults
+        self.assertEqual(self.client.delete(f'/api/students/{sid}', headers=self._headers()).status_code, 200)
+        with get_connection(self.db_path) as conn:
+            rem = conn.execute(
+                text('SELECT COUNT(*) AS cnt FROM exam_faults WHERE exam_id = :eid'),
+                {'eid': eid},
+            ).mappings().fetchone()
+            self.assertEqual(rem['cnt'], 0)
+
+    def test_legacy_sqlite_migration_backfills_exam_faults(self):
+        legacy_db = str(self.root_tmp / 'legacy.db')
+        raw_conn = sqlite3.connect(legacy_db)
+        try:
+            raw_conn.executescript(
+                '''
+                CREATE TABLE students (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '',
+                    email TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE exams (
+                    id TEXT PRIMARY KEY, student_id TEXT NOT NULL, student_name TEXT NOT NULL DEFAULT '',
+                    date TEXT NOT NULL, zone TEXT NOT NULL DEFAULT '', teacher TEXT NOT NULL DEFAULT '',
+                    vehicle TEXT NOT NULL DEFAULT '', general_notes TEXT NOT NULL DEFAULT '',
+                    faults_json TEXT NOT NULL DEFAULT '[]', timers_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'draft', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+                );
+                CREATE TABLE users (
+                    id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL,
+                    password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'teacher',
+                    active INTEGER NOT NULL DEFAULT 1, token_version INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+                '''
+            )
+            raw_conn.execute(
+                "INSERT INTO students VALUES ('stu_old_1', 'Alumno Antiguo', '', '', '', '2026-01-01T10:00:00Z', '2026-01-01T10:00:00Z')"
+            )
+            raw_conn.execute(
+                'INSERT INTO exams VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (
+                    'sim_old_1', 'stu_old_1', 'Alumno Antiguo', '2026-02-01', 'Centro', '', '', '',
+                    json.dumps([{'faultId': 6, 'tipo': 'E', 'note': 'Antigua E'}]),
+                    json.dumps({'exam': {'elapsedMs': 18000, 'running': False}}),
+                    'finalized', '2026-02-01T10:00:00Z', '2026-02-01T10:30:00Z',
+                ),
+            )
+            raw_conn.execute(
+                'INSERT INTO exams VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (
+                    'sim_old_2', 'stu_old_1', 'Alumno Antiguo', '2026-02-02', 'Norte', '', '', '',
+                    json.dumps([{'faultId': 1, 'tipo': 'L'}, {'faultId': 2, 'tipo': 'L'}]),
+                    json.dumps({'exam': {'elapsedMs': 9000, 'running': False}}),
+                    'finalized', '2026-02-02T10:00:00Z', '2026-02-02T10:30:00Z',
+                ),
+            )
+            raw_conn.commit()
+        finally:
+            raw_conn.close()
+
+        try:
+            applied = init_db(legacy_db)
+            self.assertEqual(applied, [entry[0] for entry in MIGRATIONS])
+
+            with get_connection(legacy_db) as conn:
+                ex1 = conn.execute(
+                    text('SELECT result, eliminatorias_count, exam_duration_ms FROM exams WHERE id = :id'),
+                    {'id': 'sim_old_1'},
+                ).mappings().fetchone()
+                ex2 = conn.execute(
+                    text('SELECT result, leves_count, total_faults FROM exams WHERE id = :id'),
+                    {'id': 'sim_old_2'},
+                ).mappings().fetchone()
+                fault_cnt = conn.execute(
+                    text('SELECT COUNT(*) AS cnt FROM exam_faults')
+                ).mappings().fetchone()
+
+            self.assertEqual(ex1['result'], 'NO APTO')
+            self.assertEqual(ex1['eliminatorias_count'], 1)
+            self.assertEqual(ex1['exam_duration_ms'], 18000)
+            self.assertEqual(ex2['result'], 'APTO')
+            self.assertEqual(ex2['leves_count'], 2)
+            self.assertEqual(ex2['total_faults'], 2)
+            self.assertEqual(fault_cnt['cnt'], 3)
+        finally:
+            dispose_engine(legacy_db)
+
+    def test_mysql_ddl_generation_is_valid(self):
+        ddl_m1 = '\n'.join(m001_initial_schema.get_ddl_statements('mysql'))
+        ddl_m2 = '\n'.join(m002_normalize_exam_faults.get_ddl_statements('mysql'))
+        combined = ddl_m1 + '\n' + ddl_m2
+
+        self.assertIn('ENGINE=InnoDB', ddl_m1)
+        self.assertIn('utf8mb4', ddl_m1)
+        self.assertIn('setting_key VARCHAR(120) PRIMARY KEY', ddl_m1)
+        self.assertIn('AUTO_INCREMENT PRIMARY KEY', ddl_m2)
+        self.assertIn('ENGINE=InnoDB', ddl_m2)
+        # MySQL 8 rechaza DEFAULT en columnas TEXT
+        self.assertNotIn('TEXT NOT NULL DEFAULT', combined)
+
+    def test_cve_hardening_versions_ads_origin_and_rate_limiter(self):
+        def _ver_tuple(name):
+            return tuple(int(part) for part in pkg_version(name).split('.')[:3] if part.isdigit())
+
+        self.assertGreaterEqual(_ver_tuple('flask'), (3, 1, 3))
+        self.assertGreaterEqual(_ver_tuple('werkzeug'), (3, 1, 9))
+
+        # Bloqueo preventivo de nombres de dispositivo Windows y NTFS ADS (CVE-2026-102598 / CVE-2026-27199)
+        for bad_path in ('/NUL:', '/CON', '/assets/aux.txt', '/assets/app-test123.js:Zone.Identifier'):
+            with self.client.get(bad_path) as resp:
+                self.assertEqual(resp.status_code, 403, f'{bad_path} debe devolver 403')
+
+        # Validación estricta de Origin / Sec-Fetch-Site incluso en rutas públicas de auth
+        attacker = self.app.test_client()
+        r_cross_origin = attacker.post(
+            '/api/auth/login',
+            json={'username': 'admin', 'password': 'AdminPassword123'},
+            headers={'Origin': 'https://evil.example'},
+        )
+        self.assertEqual(r_cross_origin.status_code, 403)
+        self.assertEqual(r_cross_origin.get_json()['code'], 'ORIGIN_FORBIDDEN')
+
+        r_cross_site = attacker.post(
+            '/api/auth/login',
+            json={'username': 'admin', 'password': 'AdminPassword123'},
+            headers={'Sec-Fetch-Site': 'cross-site'},
+        )
+        self.assertEqual(r_cross_site.status_code, 403)
+        self.assertEqual(r_cross_site.get_json()['code'], 'ORIGIN_FORBIDDEN')
+
+        # Mismo origen válido no debe bloquearse por ORIGIN_FORBIDDEN
+        r_same_origin = attacker.post(
+            '/api/auth/login',
+            json={'username': 'admin', 'password': 'AdminPassword123'},
+            headers={'Origin': 'http://localhost', 'Sec-Fetch-Site': 'same-origin'},
+        )
+        self.assertEqual(r_same_origin.status_code, 200)
+
+        # LoginRateLimiter acota entradas en memoria frente a ataques distribuidos
+        limiter = LoginRateLimiter(max_tracked_keys=5)
+        for i in range(12):
+            limiter.record_failure(f'198.51.100.{i}', f'user{i}')
+        self.assertLessEqual(len(limiter._ip_hits), 5)
+        self.assertLessEqual(len(limiter._user_ip_hits), 5)
 
 
 if __name__ == '__main__':

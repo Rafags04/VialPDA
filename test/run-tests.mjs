@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countFaults, evaluateSimulation, levelName } from '../frontend/src/models/rules.js';
+import { escapeCsvCell } from '../frontend/src/services/exportService.js';
 import {
   extractSimulationsFromImport,
   formatDateEs,
@@ -219,6 +220,18 @@ test('Normalización de alumno importado descarta fichas vacías', () => {
   const stu = normalizeImportedStudent({ studentName: ' María López ', phone: '600123123' }, { makeId: () => 's1', nowIso: () => '2026-01-01' });
   assertEqual(stu.name, 'María López');
   assertEqual(stu.id, 's1');
+});
+
+test('Exportación CSV neutraliza fórmulas peligrosas (CWE-1236)', () => {
+  assertEqual(escapeCsvCell('=CMD|"/C calc"!A0'), '"\'=CMD|""/C calc""!A0"');
+  assertEqual(escapeCsvCell('+2+2'), '"\'+2+2"');
+  assertEqual(escapeCsvCell('-1+1'), '"\'-1+1"');
+  assertEqual(escapeCsvCell('@SUM(1,2)'), '"\'@SUM(1,2)"');
+  assertEqual(escapeCsvCell('\t=1'), '"\'\t=1"');
+  assertEqual(escapeCsvCell('  =HYPERLINK("http://x","a")'), '"\'  =HYPERLINK(""http://x"",""a"")"');
+  assertEqual(escapeCsvCell('García, Ana'), '"García, Ana"');
+  assertEqual(escapeCsvCell(0), '"0"');
+  assertEqual(escapeCsvCell(5), '"5"');
 });
 
 console.log(`\nResultado: ${passed} tests correctos, ${failed} fallidos.\n`);

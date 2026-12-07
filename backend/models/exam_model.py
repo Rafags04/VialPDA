@@ -2,6 +2,7 @@ from datetime import datetime
 import json
 import time
 from typing import Dict, List, Optional
+from sqlalchemy import bindparam, text
 
 from backend.database import get_connection
 from backend.models.catalog_model import get_catalog_by_id
@@ -10,6 +11,12 @@ from backend.models.student_model import make_id, now_iso
 
 VALID_TYPES = {'L', 'D', 'E'}
 DEFAULT_COUNTDOWN_MS = 25 * 60 * 1000
+
+EXAM_SELECT_COLUMNS = '''
+    id, student_id, student_name, evaluator_user_id, date, zone, teacher, vehicle,
+    general_notes, timers_json, status, result, leves_count, deficientes_count,
+    eliminatorias_count, total_faults, exam_duration_ms, created_at, updated_at
+'''
 
 
 def local_today_iso() -> str:
@@ -179,11 +186,105 @@ def pause_all_timers(timers: dict, now_ms: Optional[int] = None) -> bool:
     return changed
 
 
-def _serialize_exam(row) -> dict:
-    try:
-        faults = json.loads(row['faults_json'] or '[]')
-    except (TypeError, ValueError):
-        faults = []
+def _extract_exam_duration_ms(timers: dict) -> int:
+    if not isinstance(timers, dict):
+        return 0
+    return _safe_int((timers.get('exam') or {}).get('elapsedMs'), 0)
+
+
+def _replace_exam_faults(
+    conn,
+    exam_id: str,
+    faults: List[dict],
+    catalog_by_id: Optional[Dict[int, dict]] = None,
+) -> None:
+    if catalog_by_id is None:
+        catalog_by_id = get_catalog_by_id()
+
+    conn.execute(
+        text('DELETE FROM exam_faults WHERE exam_id = :exam_id'),
+        {'exam_id': exam_id},
+    )
+    if not faults:
+        return
+
+    rows_to_insert = []
+    for pos, fault in enumerate(faults):
+        snap = fault.get('snapshot') or {}
+        cat_id = fault.get('faultId')
+        cat_item = catalog_by_id.get(cat_id) if cat_id is not None else None
+        fault_code = str(snap.get('code') or (cat_item or {}).get('code') or '')[:20]
+        rows_to_insert.append({
+            'exam_id': exam_id,
+            'position': pos,
+            'fault_uid': fault['uid'],
+            'catalog_fault_id': cat_id,
+            'fault_code': fault_code,
+            'block_name': str(snap.get('bloque') or 'General')[:160],
+            'severity': fault.get('tipo', 'L')[:4],
+            'nivel': str(snap.get('nivel') or '')[:40],
+            'fault_text': str(snap.get('falta') or 'Falta registrada')[:400],
+            'fault_obs': str(snap.get('obs') or ''),
+            'note': str(fault.get('note') or ''),
+            'created_at': str(fault.get('createdAt') or now_iso())[:40],
+        })
+
+    conn.execute(
+        text(
+            '''
+            INSERT INTO exam_faults (
+                exam_id, position, fault_uid, catalog_fault_id, fault_code,
+                block_name, severity, nivel, fault_text, fault_obs, note, created_at
+            )
+            VALUES (
+                :exam_id, :position, :fault_uid, :catalog_fault_id, :fault_code,
+                :block_name, :severity, :nivel, :fault_text, :fault_obs, :note, :created_at
+            )
+            '''
+        ),
+        rows_to_insert,
+    )
+
+
+def _load_faults_by_exam_ids(conn, exam_ids: List[str]) -> Dict[str, List[dict]]:
+    if not exam_ids:
+        return {}
+
+    stmt = text(
+        '''
+        SELECT exam_id, fault_uid, catalog_fault_id, block_name, severity,
+               nivel, fault_text, fault_obs, note, created_at
+        FROM exam_faults
+        WHERE exam_id IN :exam_ids
+        ORDER BY exam_id ASC, position ASC, id ASC
+        '''
+    ).bindparams(bindparam('exam_ids', expanding=True))
+
+    rows = conn.execute(stmt, {'exam_ids': list(exam_ids)}).mappings().fetchall()
+    grouped: Dict[str, List[dict]] = {}
+    for row in rows:
+        cat_id = int(row['catalog_fault_id']) if row['catalog_fault_id'] is not None else None
+        severity = row['severity'] if row['severity'] in VALID_TYPES else 'L'
+        grouped.setdefault(row['exam_id'], []).append({
+            'uid': row['fault_uid'],
+            'faultId': cat_id,
+            'tipo': severity,
+            'note': row['note'],
+            'snapshot': {
+                'id': cat_id if cat_id is not None else 0,
+                'bloque': row['block_name'],
+                'tipo': severity,
+                'nivel': row['nivel'],
+                'falta': row['fault_text'],
+                'obs': row['fault_obs'],
+            },
+            'createdAt': row['created_at'],
+        })
+    return grouped
+
+
+def _serialize_exam(row, faults: Optional[List[dict]] = None) -> dict:
+    exam_faults = faults if faults is not None else []
     try:
         timers = json.loads(row['timers_json'] or '{}')
     except (TypeError, ValueError):
@@ -193,58 +294,68 @@ def _serialize_exam(row) -> dict:
         'id': row['id'],
         'studentId': row['student_id'],
         'studentName': row['student_name'],
+        'evaluatorUserId': row['evaluator_user_id'],
         'date': row['date'],
         'zone': row['zone'],
         'teacher': row['teacher'],
         'vehicle': row['vehicle'],
         'generalNotes': row['general_notes'],
-        'faults': faults,
+        'faults': exam_faults,
         'timers': timers,
         'status': row['status'],
         'createdAt': row['created_at'],
         'updatedAt': row['updated_at'],
-        'evaluation': evaluate_simulation(faults),
+        'evaluation': evaluate_simulation(exam_faults),
     }
 
 
 def list_exams(db_path: str, student_id: Optional[str] = None, status: Optional[str] = None) -> List[dict]:
     clauses = []
-    params: List[str] = []
+    params: Dict[str, str] = {}
     if student_id:
-        clauses.append('student_id = ?')
-        params.append(student_id)
+        clauses.append('student_id = :student_id')
+        params['student_id'] = student_id
     if status in ('draft', 'finalized'):
-        clauses.append('status = ?')
-        params.append(status)
+        clauses.append('status = :status')
+        params['status'] = status
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ''
     sql = f'''
-        SELECT id, student_id, student_name, date, zone, teacher, vehicle,
-               general_notes, faults_json, timers_json, status, created_at, updated_at
+        SELECT {EXAM_SELECT_COLUMNS}
         FROM exams
         {where_sql}
         ORDER BY date DESC, created_at DESC
     '''
     with get_connection(db_path) as conn:
-        rows = conn.execute(sql, tuple(params)).fetchall()
-    return [_serialize_exam(r) for r in rows]
+        rows = conn.execute(text(sql), params).mappings().fetchall()
+        faults_by_exam = _load_faults_by_exam_ids(conn, [r['id'] for r in rows])
+    return [_serialize_exam(r, faults_by_exam.get(r['id'], [])) for r in rows]
 
 
 def get_exam(db_path: str, exam_id: str) -> Optional[dict]:
     with get_connection(db_path) as conn:
         row = conn.execute(
-            '''
-            SELECT id, student_id, student_name, date, zone, teacher, vehicle,
-                   general_notes, faults_json, timers_json, status, created_at, updated_at
-            FROM exams
-            WHERE id = ?
-            ''',
-            (exam_id,),
-        ).fetchone()
-    return _serialize_exam(row) if row else None
+            text(f'SELECT {EXAM_SELECT_COLUMNS} FROM exams WHERE id = :id'),
+            {'id': exam_id},
+        ).mappings().fetchone()
+        if not row:
+            return None
+        faults_by_exam = _load_faults_by_exam_ids(conn, [exam_id])
+    return _serialize_exam(row, faults_by_exam.get(exam_id, []))
 
 
-def create_exam(db_path: str, data: dict) -> dict:
+def _resolve_valid_evaluator_id(conn, raw_evaluator_id: Optional[str]) -> Optional[str]:
+    clean = str(raw_evaluator_id or '').strip()
+    if not clean:
+        return None
+    row = conn.execute(
+        text('SELECT id FROM users WHERE id = :id'),
+        {'id': clean},
+    ).mappings().fetchone()
+    return row['id'] if row else None
+
+
+def create_exam(db_path: str, data: dict, evaluator_user_id: Optional[str] = None) -> dict:
     if not isinstance(data, dict):
         raise ValueError('Datos de examen inválidos.')
 
@@ -252,11 +363,13 @@ def create_exam(db_path: str, data: dict) -> dict:
     if not student_id:
         raise ValueError('El identificador del alumno (studentId) es obligatorio.')
 
+    catalog_by_id = get_catalog_by_id()
+
     with get_connection(db_path) as conn:
         student_row = conn.execute(
-            'SELECT id, name FROM students WHERE id = ?',
-            (student_id,),
-        ).fetchone()
+            text('SELECT id, name FROM students WHERE id = :id'),
+            {'id': student_id},
+        ).mappings().fetchone()
         if not student_row:
             raise ValueError('El alumno indicado no existe.')
 
@@ -267,124 +380,164 @@ def create_exam(db_path: str, data: dict) -> dict:
         teacher = str(data.get('teacher') or '').strip()[:120]
         vehicle = str(data.get('vehicle') or '').strip()[:120]
         general_notes = str(data.get('generalNotes') or '')[:4000]
-        faults = sanitize_faults(data.get('faults'))
+        faults = sanitize_faults(data.get('faults'), catalog_by_id=catalog_by_id)
         timers = sanitize_timers(data.get('timers'))
         status = 'finalized' if data.get('status') == 'finalized' else 'draft'
         if status == 'finalized':
             pause_all_timers(timers)
 
+        ev = evaluate_simulation(faults)
+        duration_ms = _extract_exam_duration_ms(timers)
+        resolved_eval_id = _resolve_valid_evaluator_id(
+            conn,
+            evaluator_user_id or data.get('evaluatorUserId'),
+        )
         created_at = str(data.get('createdAt') or now)[:40]
         updated_at = str(data.get('updatedAt') or now)[:40]
 
         conn.execute(
-            '''
-            INSERT INTO exams (
-                id, student_id, student_name, date, zone, teacher, vehicle,
-                general_notes, faults_json, timers_json, status, created_at, updated_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''',
-            (
-                exam_id,
-                student_row['id'],
-                student_row['name'],
-                date,
-                zone,
-                teacher,
-                vehicle,
-                general_notes,
-                json.dumps(faults, ensure_ascii=False),
-                json.dumps(timers, ensure_ascii=False),
-                status,
-                created_at,
-                updated_at,
+            text(
+                '''
+                INSERT INTO exams (
+                    id, student_id, student_name, evaluator_user_id, date, zone, teacher, vehicle,
+                    general_notes, timers_json, status, result, leves_count, deficientes_count,
+                    eliminatorias_count, total_faults, exam_duration_ms, created_at, updated_at
+                )
+                VALUES (
+                    :id, :student_id, :student_name, :evaluator_user_id, :date, :zone, :teacher, :vehicle,
+                    :general_notes, :timers_json, :status, :result, :leves_count, :deficientes_count,
+                    :eliminatorias_count, :total_faults, :exam_duration_ms, :created_at, :updated_at
+                )
+                '''
             ),
+            {
+                'id': exam_id,
+                'student_id': student_row['id'],
+                'student_name': student_row['name'],
+                'evaluator_user_id': resolved_eval_id,
+                'date': date,
+                'zone': zone,
+                'teacher': teacher,
+                'vehicle': vehicle,
+                'general_notes': general_notes,
+                'timers_json': json.dumps(timers, ensure_ascii=False),
+                'status': status,
+                'result': ev['result'],
+                'leves_count': ev['L'],
+                'deficientes_count': ev['D'],
+                'eliminatorias_count': ev['E'],
+                'total_faults': ev['total'],
+                'exam_duration_ms': duration_ms,
+                'created_at': created_at,
+                'updated_at': updated_at,
+            },
         )
+        _replace_exam_faults(conn, exam_id, faults, catalog_by_id=catalog_by_id)
         row = conn.execute(
-            '''
-            SELECT id, student_id, student_name, date, zone, teacher, vehicle,
-                   general_notes, faults_json, timers_json, status, created_at, updated_at
-            FROM exams WHERE id = ?
-            ''',
-            (exam_id,),
-        ).fetchone()
-    return _serialize_exam(row)
+            text(f'SELECT {EXAM_SELECT_COLUMNS} FROM exams WHERE id = :id'),
+            {'id': exam_id},
+        ).mappings().fetchone()
+    return _serialize_exam(row, faults)
 
 
-def upsert_exam(db_path: str, data: dict) -> dict:
+def upsert_exam(db_path: str, data: dict, evaluator_user_id: Optional[str] = None) -> dict:
     exam_id = str(data.get('id') or '').strip()
     if exam_id and get_exam(db_path, exam_id):
         updated = update_exam(db_path, exam_id, data)
         if updated:
             return updated
-    return create_exam(db_path, data)
+    return create_exam(db_path, data, evaluator_user_id=evaluator_user_id)
 
 
 def update_exam(db_path: str, exam_id: str, data: dict) -> Optional[dict]:
     if not isinstance(data, dict):
         raise ValueError('Datos de examen inválidos.')
 
+    catalog_by_id = get_catalog_by_id()
+
     with get_connection(db_path) as conn:
         existing = conn.execute(
-            '''
-            SELECT id, student_id, student_name, date, zone, teacher, vehicle,
-                   general_notes, faults_json, timers_json, status, created_at, updated_at
-            FROM exams WHERE id = ?
-            ''',
-            (exam_id,),
-        ).fetchone()
+            text(f'SELECT {EXAM_SELECT_COLUMNS} FROM exams WHERE id = :id'),
+            {'id': exam_id},
+        ).mappings().fetchone()
         if not existing:
             return None
 
-        current = _serialize_exam(existing)
+        existing_faults = _load_faults_by_exam_ids(conn, [exam_id]).get(exam_id, [])
+        current = _serialize_exam(existing, existing_faults)
+
         date = str(data['date']).strip()[:20] if 'date' in data and data['date'] else current['date']
         zone = str(data.get('zone') if 'zone' in data else current['zone']).strip()[:160]
         teacher = str(data.get('teacher') if 'teacher' in data else current['teacher']).strip()[:120]
         vehicle = str(data.get('vehicle') if 'vehicle' in data else current['vehicle']).strip()[:120]
         general_notes = str(data.get('generalNotes') if 'generalNotes' in data else current['generalNotes'])[:4000]
-        faults = sanitize_faults(data['faults']) if 'faults' in data else current['faults']
+        faults = (
+            sanitize_faults(data['faults'], catalog_by_id=catalog_by_id)
+            if 'faults' in data
+            else current['faults']
+        )
         timers = sanitize_timers(data['timers']) if 'timers' in data else current['timers']
 
         requested_status = data.get('status', current['status'])
         status = 'finalized' if requested_status == 'finalized' else 'draft'
 
-        # Consistencia estricta entre estado y cronómetros (Bug #2)
+        # Consistencia estricta entre estado y cronómetros
         if 'status' in data and status == 'finalized':
             pause_all_timers(timers)
         elif has_running_timers(timers):
             status = 'draft'
 
+        ev = evaluate_simulation(faults)
+        duration_ms = _extract_exam_duration_ms(timers)
         updated_at = now_iso()
 
         conn.execute(
-            '''
-            UPDATE exams
-            SET date = ?, zone = ?, teacher = ?, vehicle = ?, general_notes = ?,
-                faults_json = ?, timers_json = ?, status = ?, updated_at = ?
-            WHERE id = ?
-            ''',
-            (
-                date,
-                zone,
-                teacher,
-                vehicle,
-                general_notes,
-                json.dumps(faults, ensure_ascii=False),
-                json.dumps(timers, ensure_ascii=False),
-                status,
-                updated_at,
-                exam_id,
+            text(
+                '''
+                UPDATE exams
+                SET date = :date,
+                    zone = :zone,
+                    teacher = :teacher,
+                    vehicle = :vehicle,
+                    general_notes = :general_notes,
+                    timers_json = :timers_json,
+                    status = :status,
+                    result = :result,
+                    leves_count = :leves_count,
+                    deficientes_count = :deficientes_count,
+                    eliminatorias_count = :eliminatorias_count,
+                    total_faults = :total_faults,
+                    exam_duration_ms = :exam_duration_ms,
+                    updated_at = :updated_at
+                WHERE id = :id
+                '''
             ),
+            {
+                'id': exam_id,
+                'date': date,
+                'zone': zone,
+                'teacher': teacher,
+                'vehicle': vehicle,
+                'general_notes': general_notes,
+                'timers_json': json.dumps(timers, ensure_ascii=False),
+                'status': status,
+                'result': ev['result'],
+                'leves_count': ev['L'],
+                'deficientes_count': ev['D'],
+                'eliminatorias_count': ev['E'],
+                'total_faults': ev['total'],
+                'exam_duration_ms': duration_ms,
+                'updated_at': updated_at,
+            },
         )
+        if 'faults' in data:
+            _replace_exam_faults(conn, exam_id, faults, catalog_by_id=catalog_by_id)
+
         row = conn.execute(
-            '''
-            SELECT id, student_id, student_name, date, zone, teacher, vehicle,
-                   general_notes, faults_json, timers_json, status, created_at, updated_at
-            FROM exams WHERE id = ?
-            ''',
-            (exam_id,),
-        ).fetchone()
-    return _serialize_exam(row)
+            text(f'SELECT {EXAM_SELECT_COLUMNS} FROM exams WHERE id = :id'),
+            {'id': exam_id},
+        ).mappings().fetchone()
+    return _serialize_exam(row, faults)
 
 
 def finalize_exam(db_path: str, exam_id: str, data: Optional[dict] = None) -> Optional[dict]:
@@ -395,5 +548,5 @@ def finalize_exam(db_path: str, exam_id: str, data: Optional[dict] = None) -> Op
 
 def delete_exam(db_path: str, exam_id: str) -> bool:
     with get_connection(db_path) as conn:
-        cur = conn.execute('DELETE FROM exams WHERE id = ?', (exam_id,))
+        cur = conn.execute(text('DELETE FROM exams WHERE id = :id'), {'id': exam_id})
         return cur.rowcount > 0

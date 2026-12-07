@@ -1,25 +1,44 @@
 # Registro PDA · Examen Práctico Permiso B
 
-Aplicación web mobile-first para profesores de autoescuela, diseñada como una **Hoja de Calificación Digital (estilo PDA examinador)** con arquitectura **Backend + Frontend separada bajo el patrón Modelo-Vista-Controlador (MVC)** y base de datos **SQLite** compartida entre dispositivos.
+Aplicación web mobile-first para profesores de autoescuela, diseñada como una **Hoja de Calificación Digital (estilo PDA examinador)** con arquitectura **Backend + Frontend separada bajo el patrón Modelo-Vista-Controlador (MVC)** y base de datos relacional (**MySQL 8.4 LTS** con Docker o **SQLite** automático en local).
 
 ## Arquitectura MVC
 
-### Backend (`backend/` — Python, Flask + SQLite)
-- `backend/config.py`: rutas de proyecto, `dist/`, catálogo y `DB_PATH`.
-- `backend/database.py`: conexión SQLite (`WAL` y claves foráneas) y esquema (`students`, `exams`, `settings`).
+### Backend (`backend/` — Python, Flask + SQLAlchemy Core)
+- `backend/config.py`: rutas de proyecto, `dist/`, catálogo, `DATABASE_URL` y fallback automático a `DB_PATH`.
+- `backend/database.py`: pool de conexiones SQLAlchemy (MySQL 8 / SQLite) e inicialización automática de migraciones.
+- `backend/migrations/`: sistema versionado de esquema (`001_initial_schema`, `002_normalize_exam_faults`).
 - `backend/models/`:
   - `rules.py`: cómputo oficial DGT (`APTO` / `NO APTO`: 1E, 2D, 1D+5L, 10L).
   - `catalog_model.py`: fuente única de verdad (`backend/data/faltas.json`) con códigos jerárquicos (`01.01`–`15.08`).
-  - `student_model.py`: CRUD de alumnos y resúmenes de exámenes.
-  - `exam_model.py`: CRUD de exámenes, saneamiento de faltas/cronómetros y ordenación cronológica.
-- `backend/controllers/`: lógica de casos de uso (`student_controller.py`, `exam_controller.py`, `catalog_controller.py`, `backup_controller.py`).
-- `backend/routes/`: endpoints REST (`api_routes.py` en `/api/*`) y servido SPA/PWA con control de caché (`web_routes.py`).
+  - `user_model.py`: cuentas de profesores y administradores (`users`) con hash seguro y revocación por `token_version`.
+  - `student_model.py`: CRUD de alumnos (`students`) y resúmenes de exámenes.
+  - `exam_model.py`: CRUD de exámenes (`exams`) y faltas normalizadas (`exam_faults`), ordenación cronológica y cronómetros.
+- `backend/controllers/`: lógica de casos de uso (`auth_controller.py`, `user_controller.py`, `student_controller.py`, `exam_controller.py`, `catalog_controller.py`, `backup_controller.py`).
+- `backend/routes/`: endpoints REST (`api_routes.py` en `/api/*`) y servido SPA/PWA con control de caché (`web_routes.py`, `/health`).
 
 ### Frontend (`frontend/` — Vite + JavaScript modular)
 - `frontend/src/models/`: estado reactivo (`appModel.js`), reglas DGT (`rules.js`), validaciones (`validation.js`) y errores amigables (`userErrors.js`).
-- `frontend/src/views/`: vistas puras desacopladas (`studentsView.js`, `studentDetailView.js`, `examSheetView.js`, `actaView.js`, `headerView.js`, `appView.js`).
+- `frontend/src/views/`: vistas puras desacopladas (`authView.js`, `usersView.js`, `studentsView.js`, `studentDetailView.js`, `examSheetView.js`, `actaView.js`, `headerView.js`, `appView.js`).
 - `frontend/src/controllers/`: controladores de eventos (`appController.js`) y cronómetros (`timerController.js`).
 - `frontend/src/services/`: cliente REST (`apiClient.js`), generación de informes PDF (`pdfService.js`), CSV/JSON (`exportService.js`) y utilidades del dispositivo (`deviceService.js`).
+
+## Base de Datos y Esquema Relacional
+
+La base de datos utiliza tablas relacionales limpias para poder consultarlas directamente desde **MySQL Workbench**, **DBeaver**, **HeidiSQL** o **Adminer**:
+
+- `users`: profesores y administradores (`id`, `username`, `display_name`, `password_hash`, `role`, `active`, `token_version`, fechas).
+- `students`: ficha de cada alumno (`id`, `name`, `phone`, `email`, `notes`, fechas).
+- `exams`: cabecera de cada examen práctico (`id`, `student_id`, `evaluator_user_id` -> `users.id`, `date`, `zone`, `teacher`, `vehicle`, `status`, `result`, `leves_count`, `deficientes_count`, `eliminatorias_count`, `total_faults`, `exam_duration_ms`, `timers_json`).
+- `exam_faults`: detalle normalizado de cada falta registrada (`id`, `exam_id` -> `exams.id`, `position`, `fault_uid`, `catalog_fault_id`, `fault_code`, `block_name`, `severity`, `nivel`, `fault_text`, `fault_obs`, `note`, `created_at`).
+- `settings`: ajustes clave-valor (`setting_key`, `value_json`).
+- `schema_migrations`: control de migraciones aplicadas (`version`, `description`, `applied_at`).
+
+### Cómo añadir nuevas tablas en el futuro (ej. `routes`)
+El sistema de migraciones en `backend/migrations/` está preparado para evolucionar el esquema sin perder datos:
+1. Crea un nuevo módulo (por ejemplo `backend/migrations/m003_add_routes.py`) con su función `upgrade(conn, dialect)`.
+2. Regístralo al final de `MIGRATIONS` en `backend/migrations/__init__.py`.
+3. Al arrancar Flask o Docker, `run_migrations` detectará que `003_add_routes` aún no figura en `schema_migrations` y la aplicará automáticamente una sola vez.
 
 ## Flujo de uso
 
@@ -30,25 +49,32 @@ Aplicación web mobile-first para profesores de autoescuela, diseñada como una 
 
 ## Ejecución y despliegue
 
-### Producción / Red local con Docker (recomendado)
-```bash
-docker compose up -d --build
-```
-- Abre `http://localhost:8080` en el equipo o `http://<IP-de-la-maquina>:8080` desde el teléfono.
-- La base de datos SQLite persiste en `./data/simulador.db` mediante volumen Docker.
+### Producción / Red local con Docker + MySQL 8.4 LTS + Adminer (recomendado)
+1. Opcionalmente copia `.env.example` a `.env` para personalizar contraseñas de MySQL y reglas de seguridad.
+2. Levanta los servicios:
+   ```bash
+   docker compose up -d --build
+   ```
+3. Accesos:
+   - **Aplicación web (profesores):** `http://localhost:8080` (o `http://<IP-de-la-maquina>:8080` desde el teléfono).
+   - **Visor web de BD (Adminer, solo local):** `http://127.0.0.1:8081` (Servidor: `db`, Usuario/Clave/BD los definidos en `.env`).
+   - **Cliente SQL externo (MySQL Workbench / DBeaver / HeidiSQL, solo local):** host `127.0.0.1`, puerto `3306`, base de datos `simulador_pda`.
+   - Los datos de MySQL persisten en `./mysql_data`.
 
-### Ejecución local con Python (Flask)
+*(Por seguridad, tanto el puerto `3306` de MySQL como Adminer en `8081` están enlazados exclusivamente a `127.0.0.1` en la máquina anfitriona para no quedar expuestos en la red).*
+
+### Ejecución local con Python (SQLite automático)
 ```powershell
 npm.cmd install
 npm.cmd run build
 pip install -r requirements.txt
 python app.py
 ```
-*(En Windows también puedes ejecutar `start.bat` directamente).*
+Si no defines `DATABASE_URL`, usa automáticamente SQLite en `data/simulador.db` (también compatible con `start.bat` en Windows). Si quieres conectar Python local al MySQL de Docker, define `DATABASE_URL=mysql+pymysql://usuario:clave@127.0.0.1:3306/simulador_pda?charset=utf8mb4`.
 
 ### Desarrollo (Frontend Vite + Backend Flask)
-1. Terminal 1 (API y SQLite): `python app.py`
-2. Terminal 2 (Vite con proxy `/api` -> `:8080`): `npm.cmd run dev`
+1. Terminal 1 (API y BD): `python app.py`
+2. Terminal 2 (Vite en `127.0.0.1` con proxy `/api` -> `:8080`): `npm.cmd run dev` *(usa `npm.cmd run dev:lan` solo si necesitas probar Vite en red local confiable).*
 
 ## Seguridad y Control de Acceso
 
@@ -61,8 +87,10 @@ La aplicación está protegida para que **nadie no autorizado** pueda acceder ni
    - El administrador puede crear cuentas para cada profesor, cambiar sus contraseñas, **revocar el acceso al instante** (cierra sus sesiones abiertas inmediatamente) o eliminar cuentas.
    - Los profesores pueden usar toda la evaluación de alumnos/exámenes y cambiar su propia contraseña, pero no gestionar cuentas ni permisos.
 3. **Protección contra ataques y red:**
-   - Sesiones en cookie `HttpOnly` + `SameSite=Lax` firmada con `SECRET_KEY` persistente (`data/.secret_key` o variable de entorno), protección **CSRF** (`X-CSRF-Token`) y **limitador de intentos de login** (`429` tras 5 fallos).
-   - Cabeceras `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` y `Cache-Control: no-store` en `/api/*`.
+   - Sesiones en cookie `HttpOnly` + `SameSite=Lax` firmada con `SECRET_KEY` persistente (`data/.secret_key` o variable de entorno), protección **CSRF** (`X-CSRF-Token`), validación estricta de `Origin` / `Sec-Fetch-Site` en todas las mutaciones (incluido login/setup) y **limitador de intentos de login** acotado en memoria (`429` tras 5 fallos).
+   - Cabeceras `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin` y `Cache-Control: no-store, private` + `Vary: Cookie` en `/api/*`.
+   - Bloqueo preventivo de rutas NTFS ADS / dispositivos reservados Windows (`NUL:`, `CON`, etc.) y neutralización de inyección de fórmulas al exportar CSV.
+   - Versiones mínimas parcheadas frente a CVEs recientes (`Flask >= 3.1.3`, `Werkzeug >= 3.1.9`, `Gunicorn >= 27.0.1`, `PyMySQL >= 1.2.0`, `cryptography >= 50.0.1`, `Vite >= 7.3.8`, `jsPDF >= 4.2.1`, `DOMPurify >= 3.5.1`) e imágenes LTS activas (`MySQL 8.4`, `Node 22`, `Python 3.12`) con contenedores endurecidos (`no-new-privileges`, `cap_drop: ALL`).
    - **Filtro de red opcional (`ALLOWED_IPS`):** en `.env` (mira [.env.example](.env.example)) puedes limitar qué IPs o subredes entran, por ejemplo `ALLOWED_IPS=127.0.0.1,192.168.1.0/24,100.64.0.0/10` (Wi-Fi local + Tailscale).
    - **Proxy HTTPS (Nginx / Caddy / Cloudflare):** configura `COOKIE_SECURE=true` y `TRUST_PROXY=1`.
 
@@ -70,4 +98,4 @@ La aplicación está protegida para que **nadie no autorizado** pueda acceder ni
 ```powershell
 npm.cmd run check
 ```
-Ejecuta los tests unitarios de reglas/validación (`test/run-tests.mjs`), los tests de integración y seguridad del backend MVC (`test/test_backend.py`) y compila `dist/`.
+Ejecuta los tests unitarios de reglas/validación (`test/run-tests.mjs`), los tests de integración, migraciones y seguridad del backend MVC (`test/test_backend.py`) y compila `dist/`.

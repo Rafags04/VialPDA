@@ -3,9 +3,9 @@ import secrets
 import time
 import unicodedata
 from typing import Dict, List, Optional
+from sqlalchemy import text
 
 from backend.database import get_connection
-from backend.models.rules import evaluate_simulation
 
 
 def make_id(prefix: str = 'id') -> str:
@@ -19,8 +19,8 @@ def now_iso() -> str:
 
 
 def normalize_text(value: str) -> str:
-    text = str(value or '').lower()
-    nfd = unicodedata.normalize('NFD', text)
+    text_val = str(value or '').lower()
+    nfd = unicodedata.normalize('NFD', text_val)
     return ''.join(ch for ch in nfd if unicodedata.category(ch) != 'Mn')
 
 
@@ -37,20 +37,20 @@ def _serialize_student(row) -> dict:
 
 
 def list_students(db_path: str, query: str = '') -> List[dict]:
-    import json
-
     q = normalize_text(query).strip()
     with get_connection(db_path) as conn:
         student_rows = conn.execute(
-            'SELECT id, name, phone, email, notes, created_at, updated_at FROM students'
-        ).fetchall()
+            text('SELECT id, name, phone, email, notes, created_at, updated_at FROM students')
+        ).mappings().fetchall()
         exam_rows = conn.execute(
-            '''
-            SELECT id, student_id, date, status, faults_json, created_at
-            FROM exams
-            ORDER BY date DESC, created_at DESC
-            '''
-        ).fetchall()
+            text(
+                '''
+                SELECT id, student_id, date, status, result, created_at
+                FROM exams
+                ORDER BY date DESC, created_at DESC
+                '''
+            )
+        ).mappings().fetchall()
 
     exams_by_student: Dict[str, List] = {}
     for er in exam_rows:
@@ -71,12 +71,9 @@ def list_students(db_path: str, query: str = '') -> List[dict]:
         latest_exam: Optional[dict] = None
 
         for idx, er in enumerate(st_exams):
-            try:
-                faults = json.loads(er['faults_json'] or '[]')
-            except (TypeError, ValueError):
-                faults = []
-            ev = evaluate_simulation(faults)
-            if ev['noApto']:
+            res_label = str(er['result'] or 'APTO')
+            is_no_apto = res_label == 'NO APTO'
+            if is_no_apto:
                 no_apto_count += 1
             else:
                 apto_count += 1
@@ -88,8 +85,8 @@ def list_students(db_path: str, query: str = '') -> List[dict]:
                 latest_exam = {
                     'id': er['id'],
                     'date': er['date'],
-                    'result': ev['result'],
-                    'noApto': ev['noApto'],
+                    'result': res_label,
+                    'noApto': is_no_apto,
                     'status': er['status'],
                 }
 
@@ -107,9 +104,9 @@ def list_students(db_path: str, query: str = '') -> List[dict]:
 def get_student(db_path: str, student_id: str) -> Optional[dict]:
     with get_connection(db_path) as conn:
         row = conn.execute(
-            'SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = ?',
-            (student_id,),
-        ).fetchone()
+            text('SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = :id'),
+            {'id': student_id},
+        ).mappings().fetchone()
         return _serialize_student(row) if row else None
 
 
@@ -131,16 +128,26 @@ def create_student(db_path: str, data: dict) -> dict:
 
     with get_connection(db_path) as conn:
         conn.execute(
-            '''
-            INSERT INTO students (id, name, phone, email, notes, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ''',
-            (student_id, name, phone, email, notes, created_at, updated_at),
+            text(
+                '''
+                INSERT INTO students (id, name, phone, email, notes, created_at, updated_at)
+                VALUES (:id, :name, :phone, :email, :notes, :created_at, :updated_at)
+                '''
+            ),
+            {
+                'id': student_id,
+                'name': name,
+                'phone': phone,
+                'email': email,
+                'notes': notes,
+                'created_at': created_at,
+                'updated_at': updated_at,
+            },
         )
         row = conn.execute(
-            'SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = ?',
-            (student_id,),
-        ).fetchone()
+            text('SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = :id'),
+            {'id': student_id},
+        ).mappings().fetchone()
     return _serialize_student(row)
 
 
@@ -160,32 +167,54 @@ def upsert_student(db_path: str, data: dict) -> Optional[dict]:
     updated_at = str(data.get('updatedAt') or now)[:40]
 
     with get_connection(db_path) as conn:
-        existing = conn.execute('SELECT id FROM students WHERE id = ?', (student_id,)).fetchone()
+        existing = conn.execute(
+            text('SELECT id FROM students WHERE id = :id'),
+            {'id': student_id},
+        ).mappings().fetchone()
         if existing:
             conn.execute(
-                '''
-                UPDATE students
-                SET name = ?, phone = ?, email = ?, notes = ?, updated_at = ?
-                WHERE id = ?
-                ''',
-                (name, phone, email, notes, updated_at, student_id),
+                text(
+                    '''
+                    UPDATE students
+                    SET name = :name, phone = :phone, email = :email, notes = :notes, updated_at = :updated_at
+                    WHERE id = :id
+                    '''
+                ),
+                {
+                    'id': student_id,
+                    'name': name,
+                    'phone': phone,
+                    'email': email,
+                    'notes': notes,
+                    'updated_at': updated_at,
+                },
             )
             conn.execute(
-                'UPDATE exams SET student_name = ? WHERE student_id = ?',
-                (name, student_id),
+                text('UPDATE exams SET student_name = :name WHERE student_id = :id'),
+                {'name': name, 'id': student_id},
             )
         else:
             conn.execute(
-                '''
-                INSERT INTO students (id, name, phone, email, notes, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ''',
-                (student_id, name, phone, email, notes, created_at, updated_at),
+                text(
+                    '''
+                    INSERT INTO students (id, name, phone, email, notes, created_at, updated_at)
+                    VALUES (:id, :name, :phone, :email, :notes, :created_at, :updated_at)
+                    '''
+                ),
+                {
+                    'id': student_id,
+                    'name': name,
+                    'phone': phone,
+                    'email': email,
+                    'notes': notes,
+                    'created_at': created_at,
+                    'updated_at': updated_at,
+                },
             )
         row = conn.execute(
-            'SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = ?',
-            (student_id,),
-        ).fetchone()
+            text('SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = :id'),
+            {'id': student_id},
+        ).mappings().fetchone()
     return _serialize_student(row)
 
 
@@ -195,9 +224,9 @@ def update_student(db_path: str, student_id: str, data: dict) -> Optional[dict]:
 
     with get_connection(db_path) as conn:
         existing = conn.execute(
-            'SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = ?',
-            (student_id,),
-        ).fetchone()
+            text('SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = :id'),
+            {'id': student_id},
+        ).mappings().fetchone()
         if not existing:
             return None
 
@@ -214,28 +243,40 @@ def update_student(db_path: str, student_id: str, data: dict) -> Optional[dict]:
         updated_at = now_iso()
 
         conn.execute(
-            '''
-            UPDATE students
-            SET name = ?, phone = ?, email = ?, notes = ?, updated_at = ?
-            WHERE id = ?
-            ''',
-            (name, phone, email, notes, updated_at, student_id),
+            text(
+                '''
+                UPDATE students
+                SET name = :name, phone = :phone, email = :email, notes = :notes, updated_at = :updated_at
+                WHERE id = :id
+                '''
+            ),
+            {
+                'id': student_id,
+                'name': name,
+                'phone': phone,
+                'email': email,
+                'notes': notes,
+                'updated_at': updated_at,
+            },
         )
         # Sincronizar student_name en todos sus exámenes dentro de la misma transacción
         if name != existing['name']:
             conn.execute(
-                'UPDATE exams SET student_name = ? WHERE student_id = ?',
-                (name, student_id),
+                text('UPDATE exams SET student_name = :name WHERE student_id = :id'),
+                {'name': name, 'id': student_id},
             )
 
         row = conn.execute(
-            'SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = ?',
-            (student_id,),
-        ).fetchone()
+            text('SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = :id'),
+            {'id': student_id},
+        ).mappings().fetchone()
         return _serialize_student(row)
 
 
 def delete_student(db_path: str, student_id: str) -> bool:
     with get_connection(db_path) as conn:
-        cur = conn.execute('DELETE FROM students WHERE id = ?', (student_id,))
+        cur = conn.execute(
+            text('DELETE FROM students WHERE id = :id'),
+            {'id': student_id},
+        )
         return cur.rowcount > 0

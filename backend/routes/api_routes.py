@@ -31,7 +31,7 @@ from backend.controllers.user_controller import (
     list_users_action,
     update_user_action,
 )
-from backend.security import get_authenticated_user, verify_csrf_token
+from backend.security import get_authenticated_user, is_same_origin_request, verify_csrf_token
 
 api_bp = Blueprint('api', __name__, url_prefix='/api')
 
@@ -53,6 +53,12 @@ def _json_body():
 def enforce_auth_and_csrf():
     if request.method == 'OPTIONS':
         return None
+
+    if request.method in MUTATING_METHODS and not is_same_origin_request():
+        return jsonify({
+            'error': 'Origen de solicitud no permitido.',
+            'code': 'ORIGIN_FORBIDDEN',
+        }), 403
 
     db_path = current_app.config['DB_PATH']
     user = get_authenticated_user(db_path)

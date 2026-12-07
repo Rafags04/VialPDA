@@ -1,8 +1,9 @@
 import os
 from pathlib import Path
 from flask import Blueprint, current_app, jsonify, send_from_directory
+from sqlalchemy import text
 
-from backend.database import get_connection
+from backend.database import get_connection, get_dialect_name
 
 web_bp = Blueprint('web', __name__)
 
@@ -10,6 +11,30 @@ FILE_EXTENSIONS = {
     '.js', '.mjs', '.css', '.png', '.jpg', '.jpeg', '.gif', '.svg',
     '.ico', '.webp', '.json', '.webmanifest', '.map', '.txt', '.woff', '.woff2',
 }
+
+
+_WINDOWS_DEVICE_NAMES = {
+    'CON', 'PRN', 'AUX', 'NUL',
+    *(f'COM{i}' for i in range(1, 10)),
+    *(f'LPT{i}' for i in range(1, 10)),
+}
+
+
+def _is_unsafe_static_path(raw_path: str) -> bool:
+    if not raw_path or '\x00' in raw_path or '\\' in raw_path or ':' in raw_path:
+        return True
+    normalized = raw_path.strip('/')
+    if not normalized or '//' in normalized:
+        return True
+    for part in normalized.split('/'):
+        if part in ('', '.', '..'):
+            return True
+        if part.endswith(' ') or part.endswith('.'):
+            return True
+        stem = part.split('.', 1)[0].strip().upper()
+        if stem in _WINDOWS_DEVICE_NAMES:
+            return True
+    return False
 
 
 def _with_cache_headers(response, rel_path: str):
@@ -25,12 +50,18 @@ def _with_cache_headers(response, rel_path: str):
 
 @web_bp.route('/health', methods=['GET'])
 def health():
+    db_target = current_app.config['DB_PATH']
     try:
-        with get_connection(current_app.config['DB_PATH']) as conn:
-            conn.execute('SELECT 1').fetchone()
-        return jsonify({'status': 'ok', 'database': 'ok'}), 200
-    except Exception as exc:
-        return jsonify({'status': 'error', 'database': str(exc)}), 500
+        with get_connection(db_target) as conn:
+            conn.execute(text('SELECT 1')).fetchone()
+        return jsonify({
+            'status': 'ok',
+            'database': 'ok',
+            'dialect': get_dialect_name(db_target),
+        }), 200
+    except Exception:
+        current_app.logger.exception('Healthcheck database error')
+        return jsonify({'status': 'error', 'database': 'unavailable'}), 500
 
 
 @web_bp.route('/', methods=['GET'])
@@ -45,7 +76,10 @@ def index():
 
 @web_bp.route('/<path:path>', methods=['GET'])
 def serve_static_or_spa(path: str):
-    clean_path = path.replace('\\', '/')
+    if _is_unsafe_static_path(path):
+        return 'Access Denied', 403
+
+    clean_path = path.replace('\\', '/').strip('/')
     if clean_path == 'api' or clean_path.startswith('api/'):
         return jsonify({'error': 'Ruta de API no encontrada.', 'code': 'NOT_FOUND'}), 404
 

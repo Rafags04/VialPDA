@@ -28,24 +28,37 @@ export function safeFileSlug(text, fallback = 'alumno') {
   return clean || fallback;
 }
 
+/**
+ * Neutraliza inyección de fórmulas en Excel/LibreOffice (CWE-1236) al exportar CSV.
+ */
+export function escapeCsvCell(val) {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return `"${val}"`;
+  }
+  let str = String(val ?? '');
+  if (/^[ \t\r\n]*[=+\-@]|^[\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
 export function exportSimulationCsv(simulation, catalogById) {
   const res = evaluateSimulation(simulation.faults || []);
-  const csvEsc = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
   const lines = [
-    ['Campo', 'Valor'].map(csvEsc).join(';'),
-    ['Alumno', simulation.studentName || ''].map(csvEsc).join(';'),
-    ['Fecha', formatDateEs(simulation.date, '')].map(csvEsc).join(';'),
-    ['Zona / Recorrido', simulation.zone || ''].map(csvEsc).join(';'),
-    ['Vehículo', simulation.vehicle || ''].map(csvEsc).join(';'),
-    ['Profesor', simulation.teacher || ''].map(csvEsc).join(';'),
-    ['Calificación', res.result].map(csvEsc).join(';'),
-    ['Leves (L)', res.L].map(csvEsc).join(';'),
-    ['Deficientes (D)', res.D].map(csvEsc).join(';'),
-    ['Eliminatorias (E)', res.E].map(csvEsc).join(';'),
-    ['Duración circulación', formatPlainClock(effectiveElapsed(simulation.timers?.exam))].map(csvEsc).join(';'),
-    ['Observaciones generales', simulation.generalNotes || ''].map(csvEsc).join(';'),
+    ['Campo', 'Valor'].map(escapeCsvCell).join(';'),
+    ['Alumno', simulation.studentName || ''].map(escapeCsvCell).join(';'),
+    ['Fecha', formatDateEs(simulation.date, '')].map(escapeCsvCell).join(';'),
+    ['Zona / Recorrido', simulation.zone || ''].map(escapeCsvCell).join(';'),
+    ['Vehículo', simulation.vehicle || ''].map(escapeCsvCell).join(';'),
+    ['Profesor', simulation.teacher || ''].map(escapeCsvCell).join(';'),
+    ['Calificación', res.result].map(escapeCsvCell).join(';'),
+    ['Leves (L)', res.L].map(escapeCsvCell).join(';'),
+    ['Deficientes (D)', res.D].map(escapeCsvCell).join(';'),
+    ['Eliminatorias (E)', res.E].map(escapeCsvCell).join(';'),
+    ['Duración circulación', formatPlainClock(effectiveElapsed(simulation.timers?.exam))].map(escapeCsvCell).join(';'),
+    ['Observaciones generales', simulation.generalNotes || ''].map(escapeCsvCell).join(';'),
     '',
-    ['Nº', 'Código', 'Tipo', 'Nivel', 'Bloque', 'Falta', 'Observación'].map(csvEsc).join(';')
+    ['Nº', 'Código', 'Tipo', 'Nivel', 'Bloque', 'Falta', 'Observación'].map(escapeCsvCell).join(';')
   ];
 
   (simulation.faults || []).forEach((f, idx) => {
@@ -60,7 +73,7 @@ export function exportSimulationCsv(simulation, catalogById) {
       data.bloque || '',
       data.falta || '',
       f.note || ''
-    ].map(csvEsc).join(';'));
+    ].map(escapeCsvCell).join(';'));
   });
 
   const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });

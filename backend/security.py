@@ -3,6 +3,7 @@ import ipaddress
 import secrets
 import time
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 from flask import request, session
 
 from backend.models.user_model import get_user_by_id
@@ -14,16 +15,28 @@ class LoginRateLimiter:
         window_seconds: int = 900,
         max_user_ip_attempts: int = 5,
         max_ip_attempts: int = 15,
+        max_tracked_keys: int = 10000,
     ):
         self.window_seconds = window_seconds
         self.max_user_ip_attempts = max_user_ip_attempts
         self.max_ip_attempts = max_ip_attempts
+        self.max_tracked_keys = max(1, int(max_tracked_keys))
         self._user_ip_hits: Dict[Tuple[str, str], List[float]] = {}
         self._ip_hits: Dict[str, List[float]] = {}
 
     def _prune(self, timestamps: List[float], now: float) -> List[float]:
         cutoff = now - self.window_seconds
         return [t for t in timestamps if t > cutoff]
+
+    def _enforce_cap(self, store: dict, now: float) -> None:
+        if len(store) < self.max_tracked_keys:
+            return
+        stale_keys = [k for k, vals in store.items() if not self._prune(vals, now)]
+        for k in stale_keys:
+            store.pop(k, None)
+        while len(store) >= self.max_tracked_keys:
+            oldest_key = next(iter(store))
+            store.pop(oldest_key, None)
 
     def check_allowed(self, ip: str, username: str) -> Tuple[bool, int]:
         now = time.monotonic()
@@ -54,12 +67,16 @@ class LoginRateLimiter:
 
         ip_list = self._prune(self._ip_hits.get(clean_ip, []), now)
         ip_list.append(now)
+        if clean_ip not in self._ip_hits:
+            self._enforce_cap(self._ip_hits, now)
         self._ip_hits[clean_ip] = ip_list
 
         if clean_user:
             user_key = (clean_ip, clean_user)
             user_list = self._prune(self._user_ip_hits.get(user_key, []), now)
             user_list.append(now)
+            if user_key not in self._user_ip_hits:
+                self._enforce_cap(self._user_ip_hits, now)
             self._user_ip_hits[user_key] = user_list
 
     def record_success(self, ip: str, username: str) -> None:
@@ -107,6 +124,24 @@ def verify_csrf_token(provided_token: Optional[str]) -> bool:
     if not expected or not provided_token:
         return False
     return hmac.compare_digest(str(expected), str(provided_token))
+
+
+def is_same_origin_request() -> bool:
+    fetch_site = str(request.headers.get('Sec-Fetch-Site') or '').strip().lower()
+    if fetch_site == 'cross-site':
+        return False
+
+    origin = str(request.headers.get('Origin') or '').strip()
+    if origin:
+        if origin.lower() == 'null':
+            return False
+        parsed = urlparse(origin)
+        origin_host = (parsed.netloc or '').lower()
+        req_host = str(request.host or '').lower()
+        if not origin_host or origin_host != req_host:
+            return False
+
+    return True
 
 
 def get_authenticated_user(db_path: str) -> Optional[dict]:

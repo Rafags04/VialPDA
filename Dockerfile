@@ -1,5 +1,5 @@
 # Etapa 1: Verificación y compilación del Frontend (Vite)
-FROM node:20-alpine AS build
+FROM node:22-alpine AS build
 WORKDIR /app
 
 COPY package*.json ./
@@ -12,8 +12,8 @@ COPY test/run-tests.mjs ./test/run-tests.mjs
 
 RUN npm run test && npm run build
 
-# Etapa 2: Producción (Backend Flask + SQLite + Gunicorn)
-FROM python:3.11-slim
+# Etapa 2: Producción (Backend Flask + MySQL/SQLite + Gunicorn)
+FROM python:3.12-slim
 WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

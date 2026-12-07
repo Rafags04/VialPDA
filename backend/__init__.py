@@ -1,8 +1,15 @@
 from datetime import timedelta
+import os
 from flask import Flask, jsonify, request
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from backend.config import DEFAULT_DB_PATH, DIST_DIR, MAX_IMPORT_BYTES, get_security_settings
+from backend.config import (
+    DEFAULT_DB_PATH,
+    DIST_DIR,
+    MAX_IMPORT_BYTES,
+    get_security_settings,
+    resolve_database_url,
+)
 from backend.database import init_db
 from backend.models.user_model import bootstrap_admin_from_env
 from backend.routes.api_routes import api_bp
@@ -23,13 +30,25 @@ CSP_POLICY = (
 )
 
 
+def _resolve_initial_db(test_config=None) -> str:
+    cfg = test_config or {}
+    if cfg.get('DATABASE_URL'):
+        return resolve_database_url(database_url=cfg['DATABASE_URL'])
+    if cfg.get('DB_PATH'):
+        return resolve_database_url(db_target=cfg['DB_PATH'])
+    env_db_url = os.environ.get('DATABASE_URL', '').strip()
+    env_db_path = os.environ.get('DB_PATH', '').strip() or DEFAULT_DB_PATH
+    return resolve_database_url(db_target=env_db_path, database_url=env_db_url)
+
+
 def create_app(test_config=None):
     app = Flask(__name__, static_folder=None)
 
-    initial_db = (test_config or {}).get('DB_PATH', DEFAULT_DB_PATH)
+    initial_db = _resolve_initial_db(test_config)
     sec = get_security_settings(initial_db)
 
     app.config.from_mapping(
+        DATABASE_URL=initial_db,
         DB_PATH=initial_db,
         DIST_DIR=str(DIST_DIR),
         MAX_CONTENT_LENGTH=MAX_IMPORT_BYTES,
@@ -43,15 +62,21 @@ def create_app(test_config=None):
         LOGIN_RATE_LIMITER=LoginRateLimiter(),
     )
     if test_config:
-        app.config.update(test_config)
+        overrides = dict(test_config)
+        if 'DATABASE_URL' in overrides or 'DB_PATH' in overrides:
+            resolved = _resolve_initial_db(overrides)
+            overrides['DATABASE_URL'] = resolved
+            overrides['DB_PATH'] = resolved
+        app.config.update(overrides)
 
     if app.config.get('TRUST_PROXY', 0) > 0:
         hops = int(app.config['TRUST_PROXY'])
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=hops, x_host=hops)
 
-    init_db(app.config['DB_PATH'])
+    effective_db = app.config['DATABASE_URL']
+    init_db(effective_db)
     bootstrap_admin_from_env(
-        app.config['DB_PATH'],
+        effective_db,
         sec['ADMIN_USERNAME'],
         sec['ADMIN_PASSWORD'],
     )
@@ -77,11 +102,15 @@ def create_app(test_config=None):
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers['Referrer-Policy'] = 'no-referrer'
         response.headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
+        response.headers['Cross-Origin-Opener-Policy'] = 'same-origin'
+        response.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
         response.headers['Content-Security-Policy'] = CSP_POLICY
         if request.is_secure:
             response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
         if request.path.startswith('/api/'):
-            response.headers['Cache-Control'] = 'no-store'
+            response.headers['Cache-Control'] = 'no-store, private'
+            response.headers['Pragma'] = 'no-cache'
+            response.vary.add('Cookie')
         return response
 
     app.register_blueprint(api_bp)

@@ -1,6 +1,7 @@
 import hashlib
 import re
 from typing import List, Optional
+from sqlalchemy import text
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from backend.database import get_connection
@@ -50,39 +51,43 @@ def _serialize_internal_user(row) -> dict:
 
 def count_users(db_path: str) -> int:
     with get_connection(db_path) as conn:
-        row = conn.execute('SELECT COUNT(*) AS cnt FROM users').fetchone()
+        row = conn.execute(text('SELECT COUNT(*) AS cnt FROM users')).mappings().fetchone()
         return int(row['cnt']) if row else 0
 
 
 def count_active_admins(db_path: str) -> int:
     with get_connection(db_path) as conn:
         row = conn.execute(
-            "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND active = 1"
-        ).fetchone()
+            text("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND active = 1")
+        ).mappings().fetchone()
         return int(row['cnt']) if row else 0
 
 
 def list_users(db_path: str) -> List[dict]:
     with get_connection(db_path) as conn:
         rows = conn.execute(
-            '''
-            SELECT id, username, display_name, role, active, created_at, updated_at
-            FROM users
-            ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, LOWER(username) ASC
-            '''
-        ).fetchall()
+            text(
+                '''
+                SELECT id, username, display_name, role, active, created_at, updated_at
+                FROM users
+                ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, LOWER(username) ASC
+                '''
+            )
+        ).mappings().fetchall()
     return [_serialize_public_user(r) for r in rows]
 
 
 def get_user_by_id(db_path: str, user_id: str, include_internal: bool = False) -> Optional[dict]:
     with get_connection(db_path) as conn:
         row = conn.execute(
-            '''
-            SELECT id, username, display_name, role, active, token_version, created_at, updated_at
-            FROM users WHERE id = ?
-            ''',
-            (user_id,),
-        ).fetchone()
+            text(
+                '''
+                SELECT id, username, display_name, role, active, token_version, created_at, updated_at
+                FROM users WHERE id = :user_id
+                '''
+            ),
+            {'user_id': user_id},
+        ).mappings().fetchone()
     if not row:
         return None
     return _serialize_internal_user(row) if include_internal else _serialize_public_user(row)
@@ -94,12 +99,14 @@ def get_user_by_username(db_path: str, username: str) -> Optional[dict]:
         return None
     with get_connection(db_path) as conn:
         row = conn.execute(
-            '''
-            SELECT id, username, display_name, role, active, token_version, created_at, updated_at
-            FROM users WHERE username = ?
-            ''',
-            (clean,),
-        ).fetchone()
+            text(
+                '''
+                SELECT id, username, display_name, role, active, token_version, created_at, updated_at
+                FROM users WHERE username = :username
+                '''
+            ),
+            {'username': clean},
+        ).mappings().fetchone()
     return _serialize_internal_user(row) if row else None
 
 
@@ -123,24 +130,40 @@ def create_user(db_path: str, data: dict) -> dict:
     pw_hash = _hash_password(password)
 
     with get_connection(db_path) as conn:
-        existing = conn.execute('SELECT id FROM users WHERE username = ?', (username,)).fetchone()
+        existing = conn.execute(
+            text('SELECT id FROM users WHERE username = :username'),
+            {'username': username},
+        ).mappings().fetchone()
         if existing:
             raise ValueError('Ese nombre de usuario ya existe.')
 
         conn.execute(
-            '''
-            INSERT INTO users (id, username, display_name, password_hash, role, active, token_version, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
-            ''',
-            (user_id, username, display_name, pw_hash, role, active, now, now),
+            text(
+                '''
+                INSERT INTO users (id, username, display_name, password_hash, role, active, token_version, created_at, updated_at)
+                VALUES (:id, :username, :display_name, :password_hash, :role, :active, 1, :created_at, :updated_at)
+                '''
+            ),
+            {
+                'id': user_id,
+                'username': username,
+                'display_name': display_name,
+                'password_hash': pw_hash,
+                'role': role,
+                'active': active,
+                'created_at': now,
+                'updated_at': now,
+            },
         )
         row = conn.execute(
-            '''
-            SELECT id, username, display_name, role, active, token_version, created_at, updated_at
-            FROM users WHERE id = ?
-            ''',
-            (user_id,),
-        ).fetchone()
+            text(
+                '''
+                SELECT id, username, display_name, role, active, token_version, created_at, updated_at
+                FROM users WHERE id = :id
+                '''
+            ),
+            {'id': user_id},
+        ).mappings().fetchone()
     return _serialize_internal_user(row)
 
 
@@ -153,12 +176,14 @@ def verify_credentials(db_path: str, username: str, password: str) -> Optional[d
 
     with get_connection(db_path) as conn:
         row = conn.execute(
-            '''
-            SELECT id, username, display_name, password_hash, role, active, token_version, created_at, updated_at
-            FROM users WHERE username = ?
-            ''',
-            (clean_user,),
-        ).fetchone()
+            text(
+                '''
+                SELECT id, username, display_name, password_hash, role, active, token_version, created_at, updated_at
+                FROM users WHERE username = :username
+                '''
+            ),
+            {'username': clean_user},
+        ).mappings().fetchone()
 
     if not row:
         check_password_hash(DUMMY_HASH, pwd)
@@ -177,12 +202,14 @@ def update_user(db_path: str, user_id: str, data: dict, acting_user_id: Optional
 
     with get_connection(db_path) as conn:
         existing = conn.execute(
-            '''
-            SELECT id, username, display_name, password_hash, role, active, token_version, created_at, updated_at
-            FROM users WHERE id = ?
-            ''',
-            (user_id,),
-        ).fetchone()
+            text(
+                '''
+                SELECT id, username, display_name, password_hash, role, active, token_version, created_at, updated_at
+                FROM users WHERE id = :user_id
+                '''
+            ),
+            {'user_id': user_id},
+        ).mappings().fetchone()
         if not existing:
             return None
 
@@ -205,11 +232,11 @@ def update_user(db_path: str, user_id: str, data: dict, acting_user_id: Optional
             active = bool(data.get('active'))
 
         # Proteger al último administrador activo
-        if existing['role'] == 'admin' and existing['active'] == 1:
+        if existing['role'] == 'admin' and int(existing['active']) == 1:
             if role != 'admin' or not active:
                 row_cnt = conn.execute(
-                    "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND active = 1"
-                ).fetchone()
+                    text("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND active = 1")
+                ).mappings().fetchone()
                 if int(row_cnt['cnt']) <= 1:
                     raise ValueError('Debe quedar al menos un administrador activo.')
 
@@ -229,20 +256,37 @@ def update_user(db_path: str, user_id: str, data: dict, acting_user_id: Optional
 
         now = now_iso()
         conn.execute(
-            '''
-            UPDATE users
-            SET display_name = ?, role = ?, active = ?, password_hash = ?, token_version = ?, updated_at = ?
-            WHERE id = ?
-            ''',
-            (display_name, role, 1 if active else 0, pw_hash, token_version, now, user_id),
+            text(
+                '''
+                UPDATE users
+                SET display_name = :display_name,
+                    role = :role,
+                    active = :active,
+                    password_hash = :password_hash,
+                    token_version = :token_version,
+                    updated_at = :updated_at
+                WHERE id = :user_id
+                '''
+            ),
+            {
+                'display_name': display_name,
+                'role': role,
+                'active': 1 if active else 0,
+                'password_hash': pw_hash,
+                'token_version': token_version,
+                'updated_at': now,
+                'user_id': user_id,
+            },
         )
         row = conn.execute(
-            '''
-            SELECT id, username, display_name, role, active, token_version, created_at, updated_at
-            FROM users WHERE id = ?
-            ''',
-            (user_id,),
-        ).fetchone()
+            text(
+                '''
+                SELECT id, username, display_name, role, active, token_version, created_at, updated_at
+                FROM users WHERE id = :user_id
+                '''
+            ),
+            {'user_id': user_id},
+        ).mappings().fetchone()
     return _serialize_public_user(row)
 
 
@@ -254,9 +298,9 @@ def change_own_password(db_path: str, user_id: str, current_password: str, new_p
 
     with get_connection(db_path) as conn:
         row = conn.execute(
-            'SELECT id, password_hash, active, token_version FROM users WHERE id = ?',
-            (user_id,),
-        ).fetchone()
+            text('SELECT id, password_hash, active, token_version FROM users WHERE id = :user_id'),
+            {'user_id': user_id},
+        ).mappings().fetchone()
         if not row or not bool(row['active']):
             raise ValueError('Cuenta no disponible.')
         if not check_password_hash(row['password_hash'], curr_pw):
@@ -264,8 +308,21 @@ def change_own_password(db_path: str, user_id: str, current_password: str, new_p
 
         new_version = int(row['token_version']) + 1
         conn.execute(
-            'UPDATE users SET password_hash = ?, token_version = ?, updated_at = ? WHERE id = ?',
-            (_hash_password(new_pw), new_version, now_iso(), user_id),
+            text(
+                '''
+                UPDATE users
+                SET password_hash = :password_hash,
+                    token_version = :token_version,
+                    updated_at = :updated_at
+                WHERE id = :user_id
+                '''
+            ),
+            {
+                'password_hash': _hash_password(new_pw),
+                'token_version': new_version,
+                'updated_at': now_iso(),
+                'user_id': user_id,
+            },
         )
         return new_version
 
@@ -276,20 +333,20 @@ def delete_user(db_path: str, user_id: str, acting_user_id: Optional[str] = None
 
     with get_connection(db_path) as conn:
         existing = conn.execute(
-            'SELECT id, role, active FROM users WHERE id = ?',
-            (user_id,),
-        ).fetchone()
+            text('SELECT id, role, active FROM users WHERE id = :user_id'),
+            {'user_id': user_id},
+        ).mappings().fetchone()
         if not existing:
             return False
 
-        if existing['role'] == 'admin' and existing['active'] == 1:
+        if existing['role'] == 'admin' and int(existing['active']) == 1:
             row_cnt = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND active = 1"
-            ).fetchone()
+                text("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND active = 1")
+            ).mappings().fetchone()
             if int(row_cnt['cnt']) <= 1:
                 raise ValueError('No se puede eliminar al último administrador activo.')
 
-        cur = conn.execute('DELETE FROM users WHERE id = ?', (user_id,))
+        cur = conn.execute(text('DELETE FROM users WHERE id = :user_id'), {'user_id': user_id})
         return cur.rowcount > 0
 
 
