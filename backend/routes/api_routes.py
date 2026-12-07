@@ -1,11 +1,13 @@
 from flask import Blueprint, current_app, g, jsonify, request
 
 from backend.controllers.auth_controller import (
+    cancel_2fa_action,
     change_password_action,
     login_action,
     logout_action,
     me_action,
     setup_admin_action,
+    verify_2fa_action,
 )
 from backend.controllers.backup_controller import export_all_action, import_backup_action
 from backend.controllers.catalog_controller import get_catalog_action
@@ -39,6 +41,8 @@ PUBLIC_AUTH_PATHS = {
     '/api/auth/me',
     '/api/auth/login',
     '/api/auth/setup',
+    '/api/auth/2fa/verify',
+    '/api/auth/2fa/cancel',
     '/api/auth/logout',
 }
 MUTATING_METHODS = {'POST', 'PUT', 'DELETE', 'PATCH'}
@@ -112,6 +116,18 @@ def route_auth_setup():
 @api_bp.route('/auth/login', methods=['POST'])
 def route_auth_login():
     body, status = login_action(_json_body())
+    return jsonify(body), status
+
+
+@api_bp.route('/auth/2fa/verify', methods=['POST'])
+def route_auth_2fa_verify():
+    body, status = verify_2fa_action(_json_body())
+    return jsonify(body), status
+
+
+@api_bp.route('/auth/2fa/cancel', methods=['POST'])
+def route_auth_2fa_cancel():
+    body, status = cancel_2fa_action()
     return jsonify(body), status
 
 

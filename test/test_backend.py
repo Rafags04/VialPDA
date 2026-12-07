@@ -4,14 +4,16 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import time
 import unittest
 from sqlalchemy import text
 
 from backend import create_app
 from backend.config import describe_database_target, load_dotenv_file
 from backend.database import dispose_engine, get_connection, init_db
-from backend.migrations import MIGRATIONS, m001_initial_schema, m002_normalize_exam_faults
+from backend.migrations import MIGRATIONS, m001_initial_schema, m002_normalize_exam_faults, m003_add_user_totp
 from backend.security import LoginRateLimiter
+from backend.totp import compute_totp
 
 
 class BackendMvcTestCase(unittest.TestCase):
@@ -34,15 +36,31 @@ class BackendMvcTestCase(unittest.TestCase):
         })
         self.client = self.app.test_client()
 
-        # Setup inicial del administrador (deja sesión iniciada + CSRF)
+        # Setup inicial del administrador + activación obligatoria 2FA
         setup_res = self.client.post('/api/auth/setup', json={
             'username': 'admin',
             'displayName': 'Admin Principal',
-            'password': 'AdminPassword123',
+            'password': 'ClaveMaestra!2026',
         })
         self.assertEqual(setup_res.status_code, 201)
-        self.csrf_token = setup_res.get_json()['csrfToken']
-        self.admin_id = setup_res.get_json()['user']['id']
+        setup_json = setup_res.get_json()
+        self.assertTrue(setup_json['requires2fa'])
+        self.assertEqual(setup_json['mode'], 'enroll')
+        self.assertIn('data:image/svg+xml;base64,', setup_json['setup']['qrDataUri'])
+        self.admin_id = setup_json['user']['id']
+        self.admin_totp_secret = setup_json['setup']['manualKey'].replace(' ', '')
+
+        # Antes de confirmar 2FA, las rutas protegidas siguen bloqueadas (401)
+        self.assertEqual(self.client.get('/api/students').status_code, 401)
+
+        totp_now = compute_totp(self.admin_totp_secret, int(time.time() // 30))
+        verify_res = self.client.post('/api/auth/2fa/verify', json={'code': totp_now})
+        self.assertEqual(verify_res.status_code, 200)
+        verify_json = verify_res.get_json()
+        self.assertTrue(verify_json['authenticated'])
+        self.assertEqual(len(verify_json['recoveryCodes']), 6)
+        self.admin_recovery_codes = verify_json['recoveryCodes']
+        self.csrf_token = verify_json['csrfToken']
 
     def tearDown(self):
         dispose_engine(self.db_path)
@@ -215,7 +233,7 @@ class BackendMvcTestCase(unittest.TestCase):
         r_setup = anon.post('/api/auth/setup', json={
             'username': 'intruso',
             'displayName': 'Intruso',
-            'password': 'Password1234',
+            'password': 'Password!2026',
         })
         self.assertEqual(r_setup.status_code, 403)
         self.assertEqual(r_setup.get_json()['code'], 'SETUP_ALREADY_DONE')
@@ -232,10 +250,10 @@ class BackendMvcTestCase(unittest.TestCase):
         # 5 intentos fallidos de login -> 6º intento devuelve 429 RATE_LIMITED
         attacker = self.app.test_client()
         for _ in range(5):
-            r_fail = attacker.post('/api/auth/login', json={'username': 'admin', 'password': 'WrongPassword'})
+            r_fail = attacker.post('/api/auth/login', json={'username': 'admin', 'password': 'WrongPassword!1'})
             self.assertEqual(r_fail.status_code, 401)
 
-        r_locked = attacker.post('/api/auth/login', json={'username': 'admin', 'password': 'AdminPassword123'})
+        r_locked = attacker.post('/api/auth/login', json={'username': 'admin', 'password': 'ClaveMaestra!2026'})
         self.assertEqual(r_locked.status_code, 429)
         self.assertEqual(r_locked.get_json()['code'], 'RATE_LIMITED')
 
@@ -244,20 +262,27 @@ class BackendMvcTestCase(unittest.TestCase):
         u_res = self.client.post('/api/users', json={
             'username': 'profe.luis',
             'displayName': 'Luis García',
-            'password': 'TeacherPassword1',
+            'password': 'TeacherPass!2026',
             'role': 'teacher',
         }, headers=self._headers())
         self.assertEqual(u_res.status_code, 201)
         teacher_id = u_res.get_json()['user']['id']
 
-        # Profesor inicia sesión en otro cliente
+        # Profesor inicia sesión + completa enrolamiento 2FA
         teacher_client = self.app.test_client()
         login_res = teacher_client.post('/api/auth/login', json={
             'username': 'profe.luis',
-            'password': 'TeacherPassword1',
+            'password': 'TeacherPass!2026',
         })
         self.assertEqual(login_res.status_code, 200)
-        t_csrf = login_res.get_json()['csrfToken']
+        login_json = login_res.get_json()
+        self.assertTrue(login_json['requires2fa'])
+        self.assertEqual(login_json['mode'], 'enroll')
+        t_secret = login_json['setup']['manualKey'].replace(' ', '')
+        t_code = compute_totp(t_secret, int(time.time() // 30))
+        v_res = teacher_client.post('/api/auth/2fa/verify', json={'code': t_code})
+        self.assertEqual(v_res.status_code, 200)
+        t_csrf = v_res.get_json()['csrfToken']
 
         # Profesor puede leer/crear alumnos, pero NO gestionar usuarios
         self.assertEqual(teacher_client.get('/api/students').status_code, 200)
@@ -487,7 +512,7 @@ class BackendMvcTestCase(unittest.TestCase):
         attacker = self.app.test_client()
         r_cross_origin = attacker.post(
             '/api/auth/login',
-            json={'username': 'admin', 'password': 'AdminPassword123'},
+            json={'username': 'admin', 'password': 'ClaveMaestra!2026'},
             headers={'Origin': 'https://evil.example'},
         )
         self.assertEqual(r_cross_origin.status_code, 403)
@@ -495,7 +520,7 @@ class BackendMvcTestCase(unittest.TestCase):
 
         r_cross_site = attacker.post(
             '/api/auth/login',
-            json={'username': 'admin', 'password': 'AdminPassword123'},
+            json={'username': 'admin', 'password': 'ClaveMaestra!2026'},
             headers={'Sec-Fetch-Site': 'cross-site'},
         )
         self.assertEqual(r_cross_site.status_code, 403)
@@ -504,10 +529,11 @@ class BackendMvcTestCase(unittest.TestCase):
         # Mismo origen válido no debe bloquearse por ORIGIN_FORBIDDEN
         r_same_origin = attacker.post(
             '/api/auth/login',
-            json={'username': 'admin', 'password': 'AdminPassword123'},
+            json={'username': 'admin', 'password': 'ClaveMaestra!2026'},
             headers={'Origin': 'http://localhost', 'Sec-Fetch-Site': 'same-origin'},
         )
         self.assertEqual(r_same_origin.status_code, 200)
+        self.assertTrue(r_same_origin.get_json()['requires2fa'])
 
         # LoginRateLimiter acota entradas en memoria frente a ataques distribuidos
         limiter = LoginRateLimiter(max_tracked_keys=5)
@@ -545,6 +571,104 @@ class BackendMvcTestCase(unittest.TestCase):
         desc = describe_database_target('mysql+pymysql://simulador:ClaveSecreta123@127.0.0.1:3306/simulador_pda?charset=utf8mb4')
         self.assertEqual(desc, 'mysql (127.0.0.1:3306/simulador_pda)')
         self.assertNotIn('ClaveSecreta123', desc)
+
+    def test_totp_2fa_login_replay_recovery_and_reset(self):
+        ddl_m3 = '\n'.join(m003_add_user_totp.get_ddl_statements('mysql'))
+        self.assertIn('totp_secret', ddl_m3)
+        self.assertIn('recovery_codes_json TEXT NULL', ddl_m3)
+
+        # Crear profesor con contraseña robusta y completar enrolamiento inicial 2FA
+        self.client.post('/api/users', json={
+            'username': 'profe.ana',
+            'displayName': 'Ana Torres',
+            'password': 'TorresSegura!2026',
+            'role': 'teacher',
+        }, headers=self._headers())
+
+        c1 = self.app.test_client()
+        l1 = c1.post('/api/auth/login', json={'username': 'profe.ana', 'password': 'TorresSegura!2026'}).get_json()
+        self.assertEqual(l1['mode'], 'enroll')
+        secret = l1['setup']['manualKey'].replace(' ', '')
+        step_now = int(time.time() // 30)
+        code_now = compute_totp(secret, step_now)
+
+        v1 = c1.post('/api/auth/2fa/verify', json={'code': code_now})
+        self.assertEqual(v1.status_code, 200)
+        rec_codes = v1.get_json()['recoveryCodes']
+        self.assertEqual(len(rec_codes), 6)
+
+        # Reutilizar exactamente el mismo código TOTP del mismo step (replay) debe fallar
+        c2 = self.app.test_client()
+        l2 = c2.post('/api/auth/login', json={'username': 'profe.ana', 'password': 'TorresSegura!2026'}).get_json()
+        self.assertEqual(l2['mode'], 'verify')
+        replay_res = c2.post('/api/auth/2fa/verify', json={'code': code_now})
+        self.assertEqual(replay_res.status_code, 401)
+        self.assertEqual(replay_res.get_json()['code'], 'INVALID_2FA_CODE')
+
+        # Verificar con un código futuro (+1 step = +30s dentro de ventana) funciona
+        next_code = compute_totp(secret, step_now + 1)
+        v2 = c2.post('/api/auth/2fa/verify', json={'code': next_code})
+        self.assertEqual(v2.status_code, 200)
+        self.assertTrue(v2.get_json()['authenticated'])
+
+        # Código de recuperación funciona una sola vez y luego deja de valer
+        c3 = self.app.test_client()
+        c3.post('/api/auth/login', json={'username': 'profe.ana', 'password': 'TorresSegura!2026'})
+        rec_ok = c3.post('/api/auth/2fa/verify', json={'code': rec_codes[0], 'useRecovery': True})
+        self.assertEqual(rec_ok.status_code, 200)
+        self.assertTrue(rec_ok.get_json()['usedRecoveryCode'])
+        self.assertEqual(rec_ok.get_json()['remainingRecoveryCodes'], 5)
+
+        c4 = self.app.test_client()
+        c4.post('/api/auth/login', json={'username': 'profe.ana', 'password': 'TorresSegura!2026'})
+        rec_reuse = c4.post('/api/auth/2fa/verify', json={'code': rec_codes[0], 'useRecovery': True})
+        self.assertEqual(rec_reuse.status_code, 401)
+        self.assertEqual(rec_reuse.get_json()['code'], 'INVALID_RECOVERY_CODE')
+
+        # Admin reinicia 2FA del usuario -> vuelve a pedir enroll con QR nuevo y revoca sesiones
+        users_list = self.client.get('/api/users').get_json()['users']
+        ana = next(u for u in users_list if u['username'] == 'profe.ana')
+        rst = self.client.put(f"/api/users/{ana['id']}", json={'reset2fa': True}, headers=self._headers())
+        self.assertEqual(rst.status_code, 200)
+        self.assertFalse(rst.get_json()['user']['totpEnabled'])
+        self.assertEqual(c3.get('/api/students').status_code, 401)
+
+        c5 = self.app.test_client()
+        l5 = c5.post('/api/auth/login', json={'username': 'profe.ana', 'password': 'TorresSegura!2026'}).get_json()
+        self.assertEqual(l5['mode'], 'enroll')
+        self.assertNotEqual(l5['setup']['manualKey'].replace(' ', ''), secret)
+
+    def test_password_policy_and_strict_field_formats(self):
+        # Política de contraseñas
+        for bad_pwd in ('Abc1234', 'Abcdefgh1', 'abcdef1!', 'ABCDEF1!', 'Abcdef 1!', 'profe.dos!A1'):
+            r = self.client.post('/api/users', json={
+                'username': 'profe.dos',
+                'displayName': 'Profesor Dos',
+                'password': bad_pwd,
+                'role': 'teacher',
+            }, headers=self._headers())
+            self.assertEqual(r.status_code, 400, f'Contraseña débil debe rechazarse: {bad_pwd}')
+
+        # Formatos estrictos de alumno (teléfono solo dígitos 9-15, nombre sin números, email válido)
+        bad_students = [
+            {'name': 'Juan 123', 'phone': '600112233'},
+            {'name': 'Pérez, Juan', 'phone': '600abc123'},
+            {'name': 'Pérez, Juan', 'phone': '12345'},
+            {'name': 'Pérez, Juan', 'phone': '600112233', 'email': 'correo-invalido'},
+        ]
+        for payload in bad_students:
+            r = self.client.post('/api/students', json=payload, headers=self._headers())
+            self.assertEqual(r.status_code, 400, f'Alumno inválido debe rechazarse: {payload}')
+
+        # Formatos estrictos en examen (profesor sin números, fecha real, matrícula válida)
+        sid = self.client.post('/api/students', json={'name': 'Vidal, Marta', 'phone': '611223344'}, headers=self._headers()).get_json()['student']['id']
+        for bad_exam in (
+            {'studentId': sid, 'date': '2026-02-30'},
+            {'studentId': sid, 'date': '2026-12-07', 'teacher': 'Profe 99'},
+            {'studentId': sid, 'date': '2026-12-07', 'vehicle': 'X'},
+        ):
+            r = self.client.post('/api/exams', json=bad_exam, headers=self._headers())
+            self.assertEqual(r.status_code, 400, f'Examen inválido debe rechazarse: {bad_exam}')
 
 
 if __name__ == '__main__':

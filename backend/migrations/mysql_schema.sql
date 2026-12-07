@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS users (
   role VARCHAR(20) NOT NULL DEFAULT 'teacher',
   active TINYINT(1) NOT NULL DEFAULT 1,
   token_version INT NOT NULL DEFAULT 1,
+  totp_secret VARCHAR(255) NOT NULL DEFAULT '',
+  totp_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  totp_last_step BIGINT NOT NULL DEFAULT 0,
+  recovery_codes_json TEXT NULL,
   created_at VARCHAR(40) NOT NULL,
   updated_at VARCHAR(40) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -99,7 +103,8 @@ CREATE TABLE IF NOT EXISTS settings (
 -- Registrar las migraciones ya creadas por este script para que el backend no intente recrearlas
 INSERT IGNORE INTO schema_migrations (version, description, applied_at) VALUES
   ('001_initial_schema', 'Tablas iniciales: users, students, exams, settings', CONCAT(DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%dT%H:%i:%s'), '.000Z')),
-  ('002_normalize_exam_faults', 'Normalizar faltas en exam_faults y columnas resumen/evaluador en exams', CONCAT(DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%dT%H:%i:%s'), '.000Z'));
+  ('002_normalize_exam_faults', 'Normalizar faltas en exam_faults y columnas resumen/evaluador en exams', CONCAT(DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%dT%H:%i:%s'), '.000Z')),
+  ('003_add_user_totp', 'Añadir autenticación 2FA TOTP y códigos de recuperación en users', CONCAT(DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%dT%H:%i:%s'), '.000Z'));
 
 -- ============================================================================
 -- Usuario dedicado para la aplicación (reemplaza el marcador por la clave de tu .env)

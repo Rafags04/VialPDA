@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import re
 import secrets
 import time
 import unicodedata
@@ -6,6 +7,12 @@ from typing import Dict, List, Optional
 from sqlalchemy import text
 
 from backend.database import get_connection
+from backend.validators import (
+    sanitize_free_text,
+    validate_email,
+    validate_person_name,
+    validate_phone,
+)
 
 
 def make_id(prefix: str = 'id') -> str:
@@ -114,13 +121,15 @@ def create_student(db_path: str, data: dict) -> dict:
     if not isinstance(data, dict):
         raise ValueError('Datos de alumno inválidos.')
 
-    name = str(data.get('name') or data.get('studentName') or '').strip()[:120]
-    if not name:
-        raise ValueError('El nombre del alumno es obligatorio.')
-
-    phone = str(data.get('phone') or '').strip()[:60]
-    email = str(data.get('email') or '').strip()[:120]
-    notes = str(data.get('notes') or '').strip()[:4000]
+    name = validate_person_name(
+        data.get('name') or data.get('studentName'),
+        field_label='El nombre del alumno',
+        required=True,
+        max_len=120,
+    )
+    phone = validate_phone(data.get('phone'))
+    email = validate_email(data.get('email'))
+    notes = sanitize_free_text(data.get('notes'), max_len=4000)
     now = now_iso()
     student_id = str(data.get('id') or '').strip() or make_id('stu')
     created_at = str(data.get('createdAt') or now)[:40]
@@ -154,14 +163,22 @@ def create_student(db_path: str, data: dict) -> dict:
 def upsert_student(db_path: str, data: dict) -> Optional[dict]:
     if not isinstance(data, dict):
         return None
-    name = str(data.get('name') or data.get('studentName') or '').strip()[:120]
-    if not name:
+    raw_name = sanitize_free_text(data.get('name') or data.get('studentName'), max_len=120)
+    if not raw_name:
         return None
+    try:
+        name = validate_person_name(raw_name, field_label='El nombre del alumno', required=True, max_len=120)
+    except ValueError:
+        name = raw_name
 
     student_id = str(data.get('id') or '').strip() or make_id('stu')
-    phone = str(data.get('phone') or '').strip()[:60]
-    email = str(data.get('email') or '').strip()[:120]
-    notes = str(data.get('notes') or '')[:4000]
+    raw_digits = re.sub(r'\D', '', str(data.get('phone') or ''))[:15]
+    phone = raw_digits if 9 <= len(raw_digits) <= 15 else ''
+    try:
+        email = validate_email(data.get('email'))
+    except ValueError:
+        email = ''
+    notes = sanitize_free_text(data.get('notes'), max_len=4000)
     now = now_iso()
     created_at = str(data.get('createdAt') or now)[:40]
     updated_at = str(data.get('updatedAt') or now)[:40]
@@ -232,14 +249,16 @@ def update_student(db_path: str, student_id: str, data: dict) -> Optional[dict]:
 
         name = existing['name']
         if 'name' in data:
-            candidate = str(data.get('name') or '').strip()[:120]
-            if not candidate:
-                raise ValueError('El nombre del alumno no puede estar vacío.')
-            name = candidate
+            name = validate_person_name(
+                data.get('name'),
+                field_label='El nombre del alumno',
+                required=True,
+                max_len=120,
+            )
 
-        phone = str(data.get('phone') if 'phone' in data else existing['phone'] or '').strip()[:60]
-        email = str(data.get('email') if 'email' in data else existing['email'] or '').strip()[:120]
-        notes = str(data.get('notes') if 'notes' in data else existing['notes'] or '')[:4000]
+        phone = validate_phone(data.get('phone')) if 'phone' in data else (existing['phone'] or '')
+        email = validate_email(data.get('email')) if 'email' in data else (existing['email'] or '')
+        notes = sanitize_free_text(data.get('notes'), max_len=4000) if 'notes' in data else (existing['notes'] or '')
         updated_at = now_iso()
 
         conn.execute(

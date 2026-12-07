@@ -1,9 +1,15 @@
 import { levelName } from '../models/rules.js';
 import { friendlyError } from '../models/userErrors.js';
-import { localTodayIso, validateImportFile, validateSimulationForPdf } from '../models/validation.js';
+import {
+  localTodayIso,
+  sanitizeInputByType,
+  validateImportFile,
+  validateSimulationForPdf
+} from '../models/validation.js';
 import { apiClient, setUnauthorizedHandler } from '../services/apiClient.js';
 import { initServiceWorker } from '../services/deviceService.js';
 import { downloadJson, exportSimulationCsv, safeFileSlug } from '../services/exportService.js';
+import { passwordChecklistHtml } from '../views/authView.js';
 
 export class AppController {
   constructor(model, view, timerController) {
@@ -43,20 +49,52 @@ export class AppController {
     this.renderAndSync();
   }
 
+  refreshPasswordChecklist(inputTarget) {
+    if (!inputTarget?.dataset?.pwdChecklist) return;
+    const listId = inputTarget.dataset.pwdChecklist;
+    const listEl = this.view.root.querySelector(`#${listId}`);
+    if (!listEl) return;
+
+    const src = inputTarget.dataset.pwdUserSource;
+    let username = '';
+    if (src === 'authForm') username = this.model.state.authForm.username;
+    else if (src === 'newUserDraft') username = this.model.state.newUserDraft.username;
+    else if (src === 'currentUser') username = this.model.state.currentUser?.username || '';
+
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = passwordChecklistHtml(inputTarget.value, username, listId);
+    if (wrapper.firstElementChild) {
+      listEl.replaceWith(wrapper.firstElementChild);
+    }
+  }
+
   async handleFormSubmit(form) {
     const kind = form.dataset.form;
     this.model.clearUserAlert();
 
     if (kind === 'login') {
-      const ok = await this.model.login();
-      if (ok) this.view.showToast(this.model, `Bienvenido/a, ${this.model.state.currentUser?.displayName || ''}`);
+      const outcome = await this.model.login();
       this.renderAndSync({ scrollTop: true });
+      if (outcome === 'pending2fa') {
+        this.view.root.querySelector('#totp-code-input')?.focus();
+      }
       return;
     }
 
     if (kind === 'setup') {
-      const ok = await this.model.setupAdmin();
-      if (ok) this.view.showToast(this.model, 'Administrador creado');
+      const outcome = await this.model.setupAdmin();
+      this.renderAndSync({ scrollTop: true });
+      if (outcome === 'pending2fa') {
+        this.view.root.querySelector('#totp-code-input')?.focus();
+      }
+      return;
+    }
+
+    if (kind === 'verify-2fa') {
+      const outcome = await this.model.verify2fa();
+      if (outcome === 'authenticated') {
+        this.view.showToast(this.model, `Bienvenido/a, ${this.model.state.currentUser?.displayName || ''}`);
+      }
       this.renderAndSync({ scrollTop: true });
       return;
     }
@@ -153,6 +191,55 @@ export class AppController {
     if (action === 'logout') {
       await this.model.logout();
       this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'toggle-recovery-mode') {
+      state.useRecoveryCode = !state.useRecoveryCode;
+      state.totpCode = '';
+      this.renderAndSync();
+      this.view.root.querySelector('#totp-code-input')?.focus();
+      return;
+    }
+
+    if (action === 'copy-totp-secret') {
+      const rawSecret = String(state.pending2fa?.setup?.manualKey || '').replace(/\s+/g, '');
+      if (rawSecret && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(rawSecret);
+        this.view.showToast(this.model, 'Clave secreta copiada');
+      }
+      return;
+    }
+
+    if (action === 'copy-recovery-codes') {
+      const text = (state.newRecoveryCodes || []).join('\n');
+      if (text && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        this.view.showToast(this.model, 'Códigos de recuperación copiados');
+      }
+      return;
+    }
+
+    if (action === 'ack-recovery-codes') {
+      this.model.acknowledgeRecoveryCodes();
+      this.view.showToast(this.model, `Bienvenido/a, ${this.model.state.currentUser?.displayName || ''}`);
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'cancel-2fa') {
+      await this.model.cancel2fa();
+      this.renderAndSync({ scrollTop: true });
+      return;
+    }
+
+    if (action === 'reset-user-2fa') {
+      const targetUser = state.users.find((u) => u.id === target.dataset.id);
+      if (!targetUser) return;
+      if (!window.confirm(`¿Reiniciar la verificación en 2 pasos (2FA) de «${targetUser.username}»? Tendrá que escanear un nuevo QR al entrar.`)) return;
+      const updated = await this.model.resetUser2fa(targetUser.id);
+      if (updated) this.view.showToast(this.model, `2FA reiniciado para ${updated.username}`);
+      this.renderAndSync();
       return;
     }
 
@@ -500,16 +587,39 @@ export class AppController {
     root.addEventListener('input', (event) => {
       const target = event.target;
 
+      if (target.dataset.inputKind) {
+        const sanitized = sanitizeInputByType(target.dataset.inputKind, target.value);
+        if (sanitized !== target.value) {
+          target.value = sanitized;
+        }
+      }
+
+      if (target.dataset.totpInput) {
+        this.model.state.totpCode = target.value;
+      }
+
       if (target.dataset.authField) {
         this.model.state.authForm[target.dataset.authField] = target.value;
+        if (target.dataset.authField === 'username') {
+          const pwdInput = this.view.root.querySelector('[data-pwd-checklist="setup-pwd-rules"]');
+          if (pwdInput) this.refreshPasswordChecklist(pwdInput);
+        }
       }
 
       if (target.dataset.newUserField) {
         this.model.state.newUserDraft[target.dataset.newUserField] = target.value;
+        if (target.dataset.newUserField === 'username') {
+          const pwdInput = this.view.root.querySelector('[data-pwd-checklist="new-user-pwd-rules"]');
+          if (pwdInput) this.refreshPasswordChecklist(pwdInput);
+        }
       }
 
       if (target.dataset.pwdField) {
         this.model.state.passwordDraft[target.dataset.pwdField] = target.value;
+      }
+
+      if (target.dataset.pwdChecklist) {
+        this.refreshPasswordChecklist(target);
       }
 
       if (target.dataset.adminResetPwd) {
@@ -567,6 +677,10 @@ export class AppController {
         if (target.dataset.studentField) {
           this.model.updateSelectedStudentLocal(target.dataset.studentField, target.value);
           const res = await this.model.persistStudentField(target.dataset.id, { immediate: true });
+          if (res?.validationError) {
+            this.renderAndSync();
+            return;
+          }
           if (res?.restoredName !== undefined && target.dataset.studentField === 'name') {
             target.value = res.restoredName;
             this.renderAndSync();

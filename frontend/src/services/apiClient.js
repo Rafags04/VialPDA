@@ -82,6 +82,14 @@ export const apiClient = {
     return request('/api/auth/login', { method: 'POST', body: payload, skipAuthHandler: true });
   },
 
+  verify2fa(payload) {
+    return request('/api/auth/2fa/verify', { method: 'POST', body: payload, skipAuthHandler: true });
+  },
+
+  cancel2fa() {
+    return request('/api/auth/2fa/cancel', { method: 'POST', skipAuthHandler: true });
+  },
+
   logout() {
     return request('/api/auth/logout', { method: 'POST', skipAuthHandler: true });
   },

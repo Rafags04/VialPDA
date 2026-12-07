@@ -1,34 +1,31 @@
 import hashlib
-import re
+import json
 from typing import List, Optional
 from sqlalchemy import text
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from backend.database import get_connection
 from backend.models.student_model import make_id, now_iso
+from backend.totp import decrypt_totp_secret, encrypt_totp_secret, generate_totp_secret, parse_recovery_hashes
+from backend.validators import validate_password, validate_person_name, validate_username
 
-USERNAME_RE = re.compile(r'^[a-z0-9._-]{3,32}$')
 VALID_ROLES = {'admin', 'teacher'}
 PASSWORD_HASH_METHOD = 'scrypt' if hasattr(hashlib, 'scrypt') else 'pbkdf2:sha256:600000'
 DUMMY_HASH = generate_password_hash('dummy-timing-guard-password', method=PASSWORD_HASH_METHOD)
 
+USER_SELECT_FULL = '''
+    id, username, display_name, password_hash, role, active, token_version,
+    totp_secret, totp_enabled, totp_last_step, recovery_codes_json,
+    created_at, updated_at
+'''
+
+USER_SELECT_PUBLIC = '''
+    id, username, display_name, role, active, totp_enabled, created_at, updated_at
+'''
+
 
 def _hash_password(password: str) -> str:
     return generate_password_hash(password, method=PASSWORD_HASH_METHOD)
-
-
-def _validate_username(raw: str) -> str:
-    username = str(raw or '').strip().lower()
-    if not USERNAME_RE.match(username):
-        raise ValueError('El usuario debe tener entre 3 y 32 caracteres (letras minúsculas, números, ".", "_" o "-").')
-    return username
-
-
-def _validate_password(password: str) -> str:
-    pwd = str(password or '')
-    if len(pwd) < 8 or len(pwd) > 128:
-        raise ValueError('La contraseña debe tener entre 8 y 128 caracteres.')
-    return pwd
 
 
 def _serialize_public_user(row) -> dict:
@@ -38,6 +35,7 @@ def _serialize_public_user(row) -> dict:
         'displayName': row['display_name'],
         'role': row['role'],
         'active': bool(row['active']),
+        'totpEnabled': bool(row['totp_enabled']),
         'createdAt': row['created_at'],
         'updatedAt': row['updated_at'],
     }
@@ -46,6 +44,9 @@ def _serialize_public_user(row) -> dict:
 def _serialize_internal_user(row) -> dict:
     data = _serialize_public_user(row)
     data['tokenVersion'] = int(row['token_version'])
+    data['totpSecretStored'] = row['totp_secret'] or ''
+    data['totpLastStep'] = int(row['totp_last_step'] or 0)
+    data['recoveryCodeHashes'] = parse_recovery_hashes(row['recovery_codes_json'])
     return data
 
 
@@ -67,8 +68,8 @@ def list_users(db_path: str) -> List[dict]:
     with get_connection(db_path) as conn:
         rows = conn.execute(
             text(
-                '''
-                SELECT id, username, display_name, role, active, created_at, updated_at
+                f'''
+                SELECT {USER_SELECT_PUBLIC}
                 FROM users
                 ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, LOWER(username) ASC
                 '''
@@ -80,12 +81,7 @@ def list_users(db_path: str) -> List[dict]:
 def get_user_by_id(db_path: str, user_id: str, include_internal: bool = False) -> Optional[dict]:
     with get_connection(db_path) as conn:
         row = conn.execute(
-            text(
-                '''
-                SELECT id, username, display_name, role, active, token_version, created_at, updated_at
-                FROM users WHERE id = :user_id
-                '''
-            ),
+            text(f'SELECT {USER_SELECT_FULL} FROM users WHERE id = :user_id'),
             {'user_id': user_id},
         ).mappings().fetchone()
     if not row:
@@ -99,12 +95,7 @@ def get_user_by_username(db_path: str, username: str) -> Optional[dict]:
         return None
     with get_connection(db_path) as conn:
         row = conn.execute(
-            text(
-                '''
-                SELECT id, username, display_name, role, active, token_version, created_at, updated_at
-                FROM users WHERE username = :username
-                '''
-            ),
+            text(f'SELECT {USER_SELECT_FULL} FROM users WHERE username = :username'),
             {'username': clean},
         ).mappings().fetchone()
     return _serialize_internal_user(row) if row else None
@@ -114,12 +105,16 @@ def create_user(db_path: str, data: dict) -> dict:
     if not isinstance(data, dict):
         raise ValueError('Datos de usuario inválidos.')
 
-    username = _validate_username(data.get('username'))
-    display_name = str(data.get('displayName') or data.get('display_name') or username).strip()[:80]
-    if not display_name:
-        raise ValueError('El nombre visible es obligatorio.')
+    username = validate_username(data.get('username'))
+    raw_display = data.get('displayName') if 'displayName' in data else data.get('display_name')
+    display_name = validate_person_name(
+        raw_display if str(raw_display or '').strip() else username,
+        field_label='El nombre visible',
+        required=True,
+        max_len=80,
+    )
 
-    password = _validate_password(data.get('password'))
+    password = validate_password(data.get('password'), username=username)
     role = str(data.get('role') or 'teacher').strip().lower()
     if role not in VALID_ROLES:
         raise ValueError('Rol no válido. Usa "admin" o "teacher".')
@@ -140,8 +135,16 @@ def create_user(db_path: str, data: dict) -> dict:
         conn.execute(
             text(
                 '''
-                INSERT INTO users (id, username, display_name, password_hash, role, active, token_version, created_at, updated_at)
-                VALUES (:id, :username, :display_name, :password_hash, :role, :active, 1, :created_at, :updated_at)
+                INSERT INTO users (
+                    id, username, display_name, password_hash, role, active, token_version,
+                    totp_secret, totp_enabled, totp_last_step, recovery_codes_json,
+                    created_at, updated_at
+                )
+                VALUES (
+                    :id, :username, :display_name, :password_hash, :role, :active, 1,
+                    '', 0, 0, '[]',
+                    :created_at, :updated_at
+                )
                 '''
             ),
             {
@@ -156,12 +159,7 @@ def create_user(db_path: str, data: dict) -> dict:
             },
         )
         row = conn.execute(
-            text(
-                '''
-                SELECT id, username, display_name, role, active, token_version, created_at, updated_at
-                FROM users WHERE id = :id
-                '''
-            ),
+            text(f'SELECT {USER_SELECT_FULL} FROM users WHERE id = :id'),
             {'id': user_id},
         ).mappings().fetchone()
     return _serialize_internal_user(row)
@@ -176,12 +174,7 @@ def verify_credentials(db_path: str, username: str, password: str) -> Optional[d
 
     with get_connection(db_path) as conn:
         row = conn.execute(
-            text(
-                '''
-                SELECT id, username, display_name, password_hash, role, active, token_version, created_at, updated_at
-                FROM users WHERE username = :username
-                '''
-            ),
+            text(f'SELECT {USER_SELECT_FULL} FROM users WHERE username = :username'),
             {'username': clean_user},
         ).mappings().fetchone()
 
@@ -196,18 +189,114 @@ def verify_credentials(db_path: str, username: str, password: str) -> Optional[d
     return _serialize_internal_user(row)
 
 
+def ensure_pending_totp_secret(db_path: str, user_id: str, app_secret_key: str) -> str:
+    """Obtiene el secreto TOTP pendiente del usuario o genera y guarda uno nuevo cifrado."""
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            text('SELECT totp_secret, totp_enabled FROM users WHERE id = :user_id'),
+            {'user_id': user_id},
+        ).mappings().fetchone()
+        if not row:
+            raise ValueError('Usuario no encontrado.')
+
+        existing_secret = decrypt_totp_secret(row['totp_secret'], app_secret_key)
+        if existing_secret:
+            return existing_secret
+
+        plain_secret = generate_totp_secret()
+        encrypted = encrypt_totp_secret(plain_secret, app_secret_key)
+        conn.execute(
+            text(
+                '''
+                UPDATE users
+                SET totp_secret = :totp_secret,
+                    totp_enabled = 0,
+                    totp_last_step = 0,
+                    updated_at = :updated_at
+                WHERE id = :user_id
+                '''
+            ),
+            {
+                'totp_secret': encrypted,
+                'updated_at': now_iso(),
+                'user_id': user_id,
+            },
+        )
+        return plain_secret
+
+
+def activate_user_totp(db_path: str, user_id: str, step: int, hashed_recovery_codes: List[str]) -> Optional[dict]:
+    with get_connection(db_path) as conn:
+        conn.execute(
+            text(
+                '''
+                UPDATE users
+                SET totp_enabled = 1,
+                    totp_last_step = :step,
+                    recovery_codes_json = :codes_json,
+                    updated_at = :updated_at
+                WHERE id = :user_id
+                '''
+            ),
+            {
+                'step': int(step),
+                'codes_json': json.dumps(hashed_recovery_codes, ensure_ascii=False),
+                'updated_at': now_iso(),
+                'user_id': user_id,
+            },
+        )
+        row = conn.execute(
+            text(f'SELECT {USER_SELECT_FULL} FROM users WHERE id = :user_id'),
+            {'user_id': user_id},
+        ).mappings().fetchone()
+    return _serialize_internal_user(row) if row else None
+
+
+def record_totp_step(db_path: str, user_id: str, step: int) -> None:
+    with get_connection(db_path) as conn:
+        conn.execute(
+            text(
+                '''
+                UPDATE users
+                SET totp_last_step = :step,
+                    updated_at = :updated_at
+                WHERE id = :user_id
+                '''
+            ),
+            {
+                'step': int(step),
+                'updated_at': now_iso(),
+                'user_id': user_id,
+            },
+        )
+
+
+def update_recovery_codes(db_path: str, user_id: str, remaining_hashes: List[str]) -> None:
+    with get_connection(db_path) as conn:
+        conn.execute(
+            text(
+                '''
+                UPDATE users
+                SET recovery_codes_json = :codes_json,
+                    updated_at = :updated_at
+                WHERE id = :user_id
+                '''
+            ),
+            {
+                'codes_json': json.dumps(remaining_hashes, ensure_ascii=False),
+                'updated_at': now_iso(),
+                'user_id': user_id,
+            },
+        )
+
+
 def update_user(db_path: str, user_id: str, data: dict, acting_user_id: Optional[str] = None) -> Optional[dict]:
     if not isinstance(data, dict):
         raise ValueError('Datos de actualización inválidos.')
 
     with get_connection(db_path) as conn:
         existing = conn.execute(
-            text(
-                '''
-                SELECT id, username, display_name, password_hash, role, active, token_version, created_at, updated_at
-                FROM users WHERE id = :user_id
-                '''
-            ),
+            text(f'SELECT {USER_SELECT_FULL} FROM users WHERE id = :user_id'),
             {'user_id': user_id},
         ).mappings().fetchone()
         if not existing:
@@ -215,10 +304,12 @@ def update_user(db_path: str, user_id: str, data: dict, acting_user_id: Optional
 
         display_name = existing['display_name']
         if 'displayName' in data:
-            cand = str(data.get('displayName') or '').strip()[:80]
-            if not cand:
-                raise ValueError('El nombre visible no puede quedar vacío.')
-            display_name = cand
+            display_name = validate_person_name(
+                data.get('displayName'),
+                field_label='El nombre visible',
+                required=True,
+                max_len=80,
+            )
 
         role = existing['role']
         if 'role' in data:
@@ -247,11 +338,23 @@ def update_user(db_path: str, user_id: str, data: dict, acting_user_id: Optional
         token_version = int(existing['token_version'])
 
         if 'password' in data and str(data.get('password') or ''):
-            new_pw = _validate_password(data.get('password'))
+            new_pw = validate_password(data.get('password'), username=existing['username'])
             pw_hash = _hash_password(new_pw)
             token_version += 1
 
         if not active:
+            token_version += 1
+
+        totp_secret = existing['totp_secret'] or ''
+        totp_enabled = int(existing['totp_enabled'] or 0)
+        totp_last_step = int(existing['totp_last_step'] or 0)
+        recovery_codes_json = existing['recovery_codes_json'] or '[]'
+
+        if data.get('reset2fa'):
+            totp_secret = ''
+            totp_enabled = 0
+            totp_last_step = 0
+            recovery_codes_json = '[]'
             token_version += 1
 
         now = now_iso()
@@ -264,6 +367,10 @@ def update_user(db_path: str, user_id: str, data: dict, acting_user_id: Optional
                     active = :active,
                     password_hash = :password_hash,
                     token_version = :token_version,
+                    totp_secret = :totp_secret,
+                    totp_enabled = :totp_enabled,
+                    totp_last_step = :totp_last_step,
+                    recovery_codes_json = :recovery_codes_json,
                     updated_at = :updated_at
                 WHERE id = :user_id
                 '''
@@ -274,31 +381,29 @@ def update_user(db_path: str, user_id: str, data: dict, acting_user_id: Optional
                 'active': 1 if active else 0,
                 'password_hash': pw_hash,
                 'token_version': token_version,
+                'totp_secret': totp_secret,
+                'totp_enabled': totp_enabled,
+                'totp_last_step': totp_last_step,
+                'recovery_codes_json': recovery_codes_json,
                 'updated_at': now,
                 'user_id': user_id,
             },
         )
         row = conn.execute(
-            text(
-                '''
-                SELECT id, username, display_name, role, active, token_version, created_at, updated_at
-                FROM users WHERE id = :user_id
-                '''
-            ),
+            text(f'SELECT {USER_SELECT_PUBLIC} FROM users WHERE id = :user_id'),
             {'user_id': user_id},
         ).mappings().fetchone()
     return _serialize_public_user(row)
 
 
 def change_own_password(db_path: str, user_id: str, current_password: str, new_password: str) -> int:
-    new_pw = _validate_password(new_password)
     curr_pw = str(current_password or '')
     if not curr_pw:
         raise ValueError('Debes indicar tu contraseña actual.')
 
     with get_connection(db_path) as conn:
         row = conn.execute(
-            text('SELECT id, password_hash, active, token_version FROM users WHERE id = :user_id'),
+            text('SELECT id, username, password_hash, active, token_version FROM users WHERE id = :user_id'),
             {'user_id': user_id},
         ).mappings().fetchone()
         if not row or not bool(row['active']):
@@ -306,6 +411,7 @@ def change_own_password(db_path: str, user_id: str, current_password: str, new_p
         if not check_password_hash(row['password_hash'], curr_pw):
             raise ValueError('La contraseña actual no es correcta.')
 
+        new_pw = validate_password(new_password, username=row['username'])
         new_version = int(row['token_version']) + 1
         conn.execute(
             text(

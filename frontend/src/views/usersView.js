@@ -1,4 +1,5 @@
 import { formatDateEs } from '../models/validation.js';
+import { passwordChecklistHtml } from './authView.js';
 import { esc } from './helpers.js';
 
 export function usersView(model) {
@@ -26,14 +27,17 @@ export function usersView(model) {
               />
             </div>
             <div class="meta-cell">
-              <label class="cell-label">NUEVA CONTRASEÑA (MÍN. 8) *</label>
+              <label class="cell-label">NUEVA CONTRASEÑA *</label>
               <input
                 type="password"
                 class="bare-input"
                 data-pwd-field="newPassword"
+                data-pwd-checklist="own-pwd-rules"
+                data-pwd-user-source="currentUser"
                 value="${esc(pwdDraft.newPassword)}"
                 autocomplete="new-password"
                 minlength="8"
+                maxlength="128"
                 required
               />
             </div>
@@ -46,8 +50,12 @@ export function usersView(model) {
                 value="${esc(pwdDraft.confirmPassword)}"
                 autocomplete="new-password"
                 minlength="8"
+                maxlength="128"
                 required
               />
+            </div>
+            <div class="meta-cell meta-cell-full">
+              ${passwordChecklistHtml(pwdDraft.newPassword, me?.username || '', 'own-pwd-rules')}
             </div>
           </div>
           <div class="form-action-bar">
@@ -67,11 +75,13 @@ export function usersView(model) {
                   type="text"
                   class="bare-input"
                   data-new-user-field="username"
+                  data-input-kind="username"
                   value="${esc(newUser.username)}"
                   placeholder="Ej.: profe.juan"
                   autocomplete="off"
                   autocapitalize="none"
                   spellcheck="false"
+                  maxlength="32"
                   required
                 />
               </div>
@@ -81,23 +91,31 @@ export function usersView(model) {
                   type="text"
                   class="bare-input"
                   data-new-user-field="displayName"
+                  data-input-kind="personName"
                   value="${esc(newUser.displayName)}"
                   placeholder="Ej.: Juan Martínez"
                   autocomplete="off"
+                  maxlength="80"
                   required
                 />
               </div>
               <div class="meta-cell">
-                <label class="cell-label">CONTRASEÑA INICIAL (MÍN. 8) *</label>
+                <label class="cell-label">CONTRASEÑA INICIAL *</label>
                 <input
                   type="password"
                   class="bare-input"
                   data-new-user-field="password"
+                  data-pwd-checklist="new-user-pwd-rules"
+                  data-pwd-user-source="newUserDraft"
                   value="${esc(newUser.password)}"
                   autocomplete="new-password"
                   minlength="8"
+                  maxlength="128"
                   required
                 />
+              </div>
+              <div class="meta-cell meta-cell-full">
+                ${passwordChecklistHtml(newUser.password, newUser.username, 'new-user-pwd-rules')}
               </div>
               <div class="meta-cell meta-cell-full">
                 <label class="cell-label">PERFIL / PERMISOS</label>
@@ -141,12 +159,14 @@ export function usersView(model) {
                   <div class="user-display">${esc(u.displayName)} ${isSelf ? '<span class="open-flag">[TÚ]</span>' : ''}</div>
                   <div class="user-role-cell">
                     <span class="role-tag ${u.role === 'admin' ? 'is-admin' : ''}">${u.role === 'admin' ? 'ADMIN' : 'PROFESOR'}</span>
+                    <span class="role-tag ${u.totpEnabled ? 'is-2fa-on' : 'is-2fa-off'}">${u.totpEnabled ? '2FA OK' : 'SIN 2FA'}</span>
                   </div>
                   <div class="user-status-cell">
                     <span class="verdict-tag ${u.active ? 'is-apto' : 'is-noapto'}">${u.active ? 'ACTIVO' : 'REVOCADO'}</span>
                   </div>
                   <div class="user-actions">
                     <button type="button" class="t-btn" data-action="open-reset-password" data-id="${esc(u.id)}">Cambiar clave</button>
+                    ${u.totpEnabled ? `<button type="button" class="t-btn" data-action="reset-user-2fa" data-id="${esc(u.id)}">Reiniciar 2FA</button>` : ''}
                     ${!isSelf ? `
                       <button type="button" class="t-btn ${u.active ? 't-btn-warn' : 't-btn-go'}" data-action="toggle-user-active" data-id="${esc(u.id)}">
                         ${u.active ? 'Revocar' : 'Activar'}
@@ -161,9 +181,10 @@ export function usersView(model) {
                         class="bare-input framed-input"
                         data-admin-reset-pwd="1"
                         value="${esc(state.adminResetPasswordValue)}"
-                        placeholder="Nueva contraseña (mín. 8 caracteres)..."
+                        placeholder="Nueva contraseña (8+ car., mayús, minús, núm, símbolo)..."
                         autocomplete="new-password"
                         minlength="8"
+                        maxlength="128"
                         required
                       />
                       <button type="submit" class="t-btn t-btn-primary">Guardar clave</button>

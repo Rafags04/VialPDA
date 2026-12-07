@@ -107,19 +107,19 @@ export function studentDetailView(model) {
             <div class="meta-grid">
               <div class="meta-cell">
                 <label class="cell-label">APELLIDOS Y NOMBRE *</label>
-                <input type="text" class="bare-input" data-student-field="name" data-id="${esc(student.id)}" value="${esc(student.name)}" autocomplete="off" />
+                <input type="text" class="bare-input" data-student-field="name" data-input-kind="personName" data-id="${esc(student.id)}" value="${esc(student.name)}" maxlength="120" autocomplete="off" />
               </div>
               <div class="meta-cell">
-                <label class="cell-label">TELÉFONO</label>
-                <input type="tel" class="bare-input" data-student-field="phone" data-id="${esc(student.id)}" value="${esc(student.phone)}" inputmode="tel" autocomplete="off" />
+                <label class="cell-label">TELÉFONO (SOLO NÚMEROS)</label>
+                <input type="tel" class="bare-input" data-student-field="phone" data-input-kind="phone" data-id="${esc(student.id)}" value="${esc(student.phone)}" inputmode="numeric" pattern="\\d{9,15}" maxlength="15" autocomplete="off" />
               </div>
               <div class="meta-cell">
                 <label class="cell-label">CORREO ELECTRÓNICO</label>
-                <input type="email" class="bare-input" data-student-field="email" data-id="${esc(student.id)}" value="${esc(student.email)}" inputmode="email" autocomplete="off" />
+                <input type="email" class="bare-input" data-student-field="email" data-input-kind="email" data-id="${esc(student.id)}" value="${esc(student.email)}" inputmode="email" maxlength="120" autocomplete="off" />
               </div>
               <div class="meta-cell meta-cell-full">
                 <label class="cell-label">NOTAS DEL ALUMNO</label>
-                <textarea class="bare-textarea" rows="2" data-student-field="notes" data-id="${esc(student.id)}" placeholder="Observaciones del alumno...">${esc(student.notes)}</textarea>
+                <textarea class="bare-textarea" rows="2" data-student-field="notes" data-id="${esc(student.id)}" maxlength="4000" placeholder="Observaciones del alumno...">${esc(student.notes)}</textarea>
               </div>
             </div>
             <div class="form-action-bar form-action-between">

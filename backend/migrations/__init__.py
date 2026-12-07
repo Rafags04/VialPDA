@@ -3,13 +3,18 @@ from typing import Callable, List, Tuple
 from sqlalchemy import text
 
 from backend.database import get_connection, get_dialect_name
-from backend.migrations import m001_initial_schema, m002_normalize_exam_faults
+from backend.migrations import (
+    m001_initial_schema,
+    m002_normalize_exam_faults,
+    m003_add_user_totp,
+)
 
 MigrationEntry = Tuple[str, str, Callable]
 
 MIGRATIONS: List[MigrationEntry] = [
     ('001_initial_schema', 'Tablas iniciales: users, students, exams, settings', m001_initial_schema.upgrade),
     ('002_normalize_exam_faults', 'Normalizar faltas en exam_faults y columnas resumen/evaluador en exams', m002_normalize_exam_faults.upgrade),
+    ('003_add_user_totp', 'Añadir autenticación 2FA TOTP y códigos de recuperación en users', m003_add_user_totp.upgrade),
 ]
 
 

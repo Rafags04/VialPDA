@@ -4,6 +4,124 @@ const VALID_TYPES = new Set(['L', 'D', 'E']);
 const MAX_IMPORT_SIZE_BYTES = 8 * 1024 * 1024;
 const DEFAULT_COUNTDOWN_MS = 25 * 60 * 1000;
 
+const USERNAME_RE = /^[a-z][a-z0-9._-]{2,31}$/;
+const PHONE_RE = /^\d{9,15}$/;
+const EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+const VEHICLE_RE = /^[A-Z0-9 -]{2,20}$/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Filtra en tiempo real los caracteres permitidos según el tipo de campo.
+ */
+export function sanitizeInputByType(kind, value) {
+  const raw = String(value ?? '');
+  switch (kind) {
+    case 'phone':
+      return raw.replace(/\D+/g, '').slice(0, 15);
+    case 'username':
+      return raw.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 32);
+    case 'personName':
+      return raw.replace(/[\d!@#$%^&*()_+=[\]{};:"\\|<>/?~`]/g, '').slice(0, 120);
+    case 'email':
+      return raw.replace(/\s+/g, '').slice(0, 120);
+    case 'vehicle':
+      return raw.toUpperCase().replace(/[^A-Z0-9 -]/g, '').slice(0, 20);
+    case 'totp':
+      return raw.replace(/\D+/g, '').slice(0, 6);
+    case 'recoveryCode':
+      return raw.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 9);
+    case 'minutes':
+      return raw.replace(/\D+/g, '').slice(0, 3);
+    default:
+      return raw;
+  }
+}
+
+export function checkPasswordRules(password, username = '') {
+  const pwd = String(password ?? '');
+  const cleanUser = String(username || '').trim().toLowerCase();
+  const rules = {
+    length: pwd.length >= 8 && pwd.length <= 128,
+    upper: /[A-Z]/.test(pwd),
+    lower: /[a-z]/.test(pwd),
+    digit: /\d/.test(pwd),
+    symbol: /[^A-Za-z0-9\s]/.test(pwd),
+    noSpaces: !/\s/.test(pwd),
+    noUsername: cleanUser.length < 3 || !pwd.toLowerCase().includes(cleanUser)
+  };
+
+  let message = '';
+  if (!rules.length) message = 'La contraseña debe tener entre 8 y 128 caracteres.';
+  else if (!rules.noSpaces) message = 'La contraseña no puede contener espacios.';
+  else if (!rules.upper) message = 'La contraseña debe incluir al menos una letra mayúscula.';
+  else if (!rules.lower) message = 'La contraseña debe incluir al menos una letra minúscula.';
+  else if (!rules.digit) message = 'La contraseña debe incluir al menos un número.';
+  else if (!rules.symbol) message = 'La contraseña debe incluir al menos un símbolo (ej. ! @ # $ % _ -).';
+  else if (!rules.noUsername) message = 'La contraseña no puede contener tu nombre de usuario.';
+
+  return {
+    valid: Object.values(rules).every(Boolean),
+    rules,
+    message
+  };
+}
+
+export function validateUsernameFormat(username) {
+  const clean = String(username || '').trim().toLowerCase();
+  if (!USERNAME_RE.test(clean)) {
+    return 'El usuario debe empezar por letra y tener entre 3 y 32 caracteres (minúsculas, números, ".", "_" o "-").';
+  }
+  return '';
+}
+
+export function validatePersonName(value, { label = 'El nombre', required = true, maxLen = 120 } = {}) {
+  const collapsed = String(value || '').replace(/\s+/g, ' ').trim();
+  if (!collapsed) {
+    return required ? `${label} es obligatorio.` : '';
+  }
+  if (collapsed.length < 2 || collapsed.length > maxLen) {
+    return `${label} debe tener entre 2 y ${maxLen} caracteres.`;
+  }
+  if (/\d/.test(collapsed)) {
+    return `${label} no puede contener números.`;
+  }
+  if (!/^[\p{L} \-'’.,]+$/u.test(collapsed) || !/\p{L}/u.test(collapsed)) {
+    return `${label} solo admite letras y puntuación básica.`;
+  }
+  return '';
+}
+
+export function validateStudentFields({ name = '', phone = '', email = '' } = {}) {
+  const nameErr = validatePersonName(name, { label: 'El nombre del alumno', required: true, maxLen: 120 });
+  if (nameErr) return nameErr;
+
+  const cleanPhone = String(phone || '').replace(/\s+/g, '');
+  if (cleanPhone && !PHONE_RE.test(cleanPhone)) {
+    return 'El teléfono debe tener entre 9 y 15 dígitos numéricos (sin letras ni símbolos).';
+  }
+
+  const cleanEmail = String(email || '').trim();
+  if (cleanEmail && (cleanEmail.length > 120 || !EMAIL_RE.test(cleanEmail))) {
+    return 'El correo electrónico no tiene un formato válido.';
+  }
+  return '';
+}
+
+export function validateExamMeta({ date = '', teacher = '', vehicle = '' } = {}) {
+  const cleanDate = String(date || '').trim();
+  if (cleanDate && (!ISO_DATE_RE.test(cleanDate) || !parseLocalDate(cleanDate))) {
+    return 'La fecha del examen no es válida.';
+  }
+  const teacherErr = validatePersonName(teacher, { label: 'El nombre del profesor/evaluador', required: false, maxLen: 120 });
+  if (teacherErr) return teacherErr;
+
+  const cleanVehicle = String(vehicle || '').replace(/\s+/g, ' ').trim().toUpperCase();
+  if (cleanVehicle && !VEHICLE_RE.test(cleanVehicle)) {
+    return 'La matrícula/vehículo solo admite letras, números, espacios o guiones (2–20 caracteres).';
+  }
+  return '';
+}
+
 export function localTodayIso(now = new Date()) {
   const year = now.getFullYear();
   const month = String(now.getMonth() + 1).padStart(2, '0');

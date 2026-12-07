@@ -2141,8 +2141,119 @@ h1, h2, h3, p {
   margin-top: 16px;
 }
 
+.auth-actions-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .auth-submit {
   width: 100%;
+}
+
+.qr-frame {
+  display: flex;
+  justify-content: center;
+  padding: 12px;
+  background: var(--paper);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  margin: 10px 0;
+}
+
+.qr-image {
+  width: 184px;
+  height: 184px;
+  display: block;
+}
+
+.secret-key-wrap {
+  margin-top: 8px;
+}
+
+.secret-key-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--paper-alt);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+}
+
+.secret-key-box code {
+  font-size: 12.5px;
+  font-weight: 700;
+  word-break: break-all;
+  color: var(--ink);
+}
+
+.otp-input {
+  text-align: center;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.25em;
+}
+
+.pwd-rules-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  background: var(--paper-alt);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 3px;
+}
+
+.pwd-rule {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.pwd-rule.is-ok {
+  color: var(--leve-fg);
+  font-weight: 600;
+}
+
+.pwd-rule-mark {
+  width: 14px;
+  text-align: center;
+  font-weight: 800;
+}
+
+.recovery-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.recovery-code-item {
+  padding: 8px;
+  text-align: center;
+  font-size: 13.5px;
+  font-weight: 800;
+  background: var(--paper-alt);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.role-tag.is-2fa-on {
+  background: var(--leve-bg);
+  border-color: var(--leve-line);
+  color: var(--leve-fg);
+}
+
+.role-tag.is-2fa-off {
+  background: var(--def-bg);
+  border-color: var(--def-line);
+  color: var(--def-fg);
 }
 
 .role-radio-row {

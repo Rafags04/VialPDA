@@ -1,5 +1,6 @@
 import { evaluateSimulation } from './rules.js';
 import {
+  checkPasswordRules,
   extractSimulationsFromImport,
   hasRunningTimers,
   localTodayIso,
@@ -7,7 +8,11 @@ import {
   sanitizeFaults,
   sanitizeTimers,
   validateCatalog,
-  validateCountdownMinutes
+  validateCountdownMinutes,
+  validateExamMeta,
+  validatePersonName,
+  validateStudentFields,
+  validateUsernameFormat
 } from './validation.js';
 import { apiClient, setCsrfToken } from '../services/apiClient.js';
 import { getStoredWakeLockPreference, setStoredWakeLockPreference } from '../services/deviceService.js';
@@ -98,9 +103,13 @@ export function effectiveRemainingMs(timer) {
 export class AppModel {
   constructor() {
     this.state = {
-      authStatus: 'checking', // 'checking' | 'setup' | 'unauthenticated' | 'authenticated'
+      authStatus: 'checking', // 'checking' | 'setup' | 'unauthenticated' | '2fa-enroll' | '2fa-verify' | '2fa-recovery' | 'authenticated'
       currentUser: null,
       users: [],
+      pending2fa: null,
+      totpCode: '',
+      useRecoveryCode: false,
+      newRecoveryCodes: [],
       authForm: emptyAuthForm(),
       newUserDraft: emptyNewUserDraft(),
       passwordDraft: emptyPasswordDraft(),
@@ -150,6 +159,18 @@ export class AppModel {
 
     if (me?.needsSetup) {
       this.state.authStatus = 'setup';
+      this.state.pending2fa = null;
+      this.state.currentUser = null;
+      this.state.screen = 'auth';
+      this.state.loading = false;
+      return;
+    }
+
+    if (me?.pending2fa) {
+      this.state.pending2fa = me.pending2fa;
+      this.state.authStatus = me.pending2fa.mode === 'verify' ? '2fa-verify' : '2fa-enroll';
+      this.state.totpCode = '';
+      this.state.useRecoveryCode = false;
       this.state.currentUser = null;
       this.state.screen = 'auth';
       this.state.loading = false;
@@ -158,6 +179,7 @@ export class AppModel {
 
     if (!me?.authenticated || !me?.user) {
       this.state.authStatus = 'unauthenticated';
+      this.state.pending2fa = null;
       this.state.currentUser = null;
       this.state.screen = 'auth';
       this.state.loading = false;
@@ -165,6 +187,7 @@ export class AppModel {
     }
 
     this.state.authStatus = 'authenticated';
+    this.state.pending2fa = null;
     this.state.currentUser = me.user;
     await this.loadProtectedData();
     this.state.screen = 'students';
@@ -226,19 +249,38 @@ export class AppModel {
     const password = String(form.password || '');
     const confirmPassword = String(form.confirmPassword || '');
 
+    const userErr = validateUsernameFormat(username);
+    if (userErr) {
+      this.setUserAlert('Usuario no válido', userErr, { code: 'VALIDATION_ERROR' });
+      return false;
+    }
+    const nameErr = validatePersonName(displayName, { label: 'El nombre visible', required: true, maxLen: 80 });
+    if (nameErr) {
+      this.setUserAlert('Nombre no válido', nameErr, { code: 'VALIDATION_ERROR' });
+      return false;
+    }
+    const pwdCheck = checkPasswordRules(password, username);
+    if (!pwdCheck.valid) {
+      this.setUserAlert('Contraseña débil', pwdCheck.message, { code: 'VALIDATION_ERROR' });
+      return false;
+    }
     if (password !== confirmPassword) {
       this.setUserAlert('Las contraseñas no coinciden', 'Escribe la misma contraseña en ambos campos.', { code: 'PASSWORD_MISMATCH' });
       return false;
     }
 
     const res = await apiClient.setupAdmin({ username, displayName, password });
-    setCsrfToken(res?.csrfToken || '');
-    this.state.authStatus = 'authenticated';
-    this.state.currentUser = res.user;
     this.state.authForm = emptyAuthForm();
-    await this.loadProtectedData();
-    this.state.screen = 'students';
-    return true;
+    this.state.totpCode = '';
+    this.state.useRecoveryCode = false;
+    this.state.pending2fa = {
+      mode: res.mode || 'enroll',
+      user: res.user,
+      setup: res.setup || null
+    };
+    this.state.authStatus = this.state.pending2fa.mode === 'verify' ? '2fa-verify' : '2fa-enroll';
+    this.state.screen = 'auth';
+    return 'pending2fa';
   }
 
   async login() {
@@ -252,13 +294,69 @@ export class AppModel {
     }
 
     const res = await apiClient.login({ username, password });
-    setCsrfToken(res?.csrfToken || '');
-    this.state.authStatus = 'authenticated';
-    this.state.currentUser = res.user;
     this.state.authForm = emptyAuthForm();
+    this.state.totpCode = '';
+    this.state.useRecoveryCode = false;
+    this.state.pending2fa = {
+      mode: res.mode || 'verify',
+      user: res.user,
+      setup: res.setup || null
+    };
+    this.state.authStatus = this.state.pending2fa.mode === 'verify' ? '2fa-verify' : '2fa-enroll';
+    this.state.screen = 'auth';
+    return 'pending2fa';
+  }
+
+  async verify2fa() {
+    const code = String(this.state.totpCode || '').trim();
+    const useRecovery = Boolean(this.state.useRecoveryCode);
+    if (!code) {
+      this.setUserAlert('Código obligatorio', 'Introduce el código de verificación de 6 dígitos.', { code: 'MISSING_2FA_CODE' });
+      return false;
+    }
+    if (!useRecovery && !/^\d{6}$/.test(code)) {
+      this.setUserAlert('Formato de código inválido', 'El código de autenticación debe tener exactamente 6 números.', { code: 'INVALID_2FA_FORMAT' });
+      return false;
+    }
+
+    const res = await apiClient.verify2fa({ code, useRecovery });
+    setCsrfToken(res?.csrfToken || '');
+    this.state.pending2fa = null;
+    this.state.totpCode = '';
+    this.state.useRecoveryCode = false;
+    this.state.currentUser = res.user;
     await this.loadProtectedData();
+
+    if (Array.isArray(res?.recoveryCodes) && res.recoveryCodes.length) {
+      this.state.newRecoveryCodes = res.recoveryCodes;
+      this.state.authStatus = '2fa-recovery';
+      this.state.screen = 'auth';
+      return 'recovery';
+    }
+
+    this.state.authStatus = 'authenticated';
     this.state.screen = 'students';
-    return true;
+    return 'authenticated';
+  }
+
+  acknowledgeRecoveryCodes() {
+    this.state.newRecoveryCodes = [];
+    this.state.authStatus = 'authenticated';
+    this.state.screen = 'students';
+  }
+
+  async cancel2fa() {
+    try {
+      await apiClient.cancel2fa();
+    } catch {
+      // Ignorar si ya expiró
+    }
+    this.state.pending2fa = null;
+    this.state.totpCode = '';
+    this.state.useRecoveryCode = false;
+    this.state.newRecoveryCodes = [];
+    this.state.authStatus = 'unauthenticated';
+    this.state.screen = 'auth';
   }
 
   async logout() {
@@ -269,6 +367,10 @@ export class AppModel {
     }
     setCsrfToken('');
     this._clearSensitiveMemory();
+    this.state.pending2fa = null;
+    this.state.totpCode = '';
+    this.state.useRecoveryCode = false;
+    this.state.newRecoveryCodes = [];
     this.state.authStatus = 'unauthenticated';
     this.state.currentUser = null;
     this.state.authForm = emptyAuthForm();
@@ -278,6 +380,10 @@ export class AppModel {
   handleSessionExpired(message = '') {
     setCsrfToken('');
     this._clearSensitiveMemory();
+    this.state.pending2fa = null;
+    this.state.totpCode = '';
+    this.state.useRecoveryCode = false;
+    this.state.newRecoveryCodes = [];
     this.state.authStatus = 'unauthenticated';
     this.state.currentUser = null;
     this.state.authForm = emptyAuthForm();
@@ -302,10 +408,30 @@ export class AppModel {
 
   async createUserAccount() {
     const d = this.state.newUserDraft;
+    const username = String(d.username || '').trim().toLowerCase();
+    const displayName = String(d.displayName || '').trim();
+    const password = String(d.password || '');
+
+    const userErr = validateUsernameFormat(username);
+    if (userErr) {
+      this.setUserAlert('Usuario no válido', userErr, { code: 'VALIDATION_ERROR' });
+      return null;
+    }
+    const nameErr = validatePersonName(displayName, { label: 'El nombre visible', required: true, maxLen: 80 });
+    if (nameErr) {
+      this.setUserAlert('Nombre no válido', nameErr, { code: 'VALIDATION_ERROR' });
+      return null;
+    }
+    const pwdCheck = checkPasswordRules(password, username);
+    if (!pwdCheck.valid) {
+      this.setUserAlert('Contraseña débil', pwdCheck.message, { code: 'VALIDATION_ERROR' });
+      return null;
+    }
+
     const res = await apiClient.createUser({
-      username: String(d.username || '').trim().toLowerCase(),
-      displayName: String(d.displayName || '').trim(),
-      password: String(d.password || ''),
+      username,
+      displayName,
+      password,
       role: d.role === 'admin' ? 'admin' : 'teacher'
     });
     this.state.newUserDraft = emptyNewUserDraft();
@@ -323,7 +449,20 @@ export class AppModel {
     return res.user;
   }
 
+  async resetUser2fa(userId) {
+    const res = await apiClient.updateUser(userId, { reset2fa: true });
+    const listRes = await apiClient.listUsers();
+    this.state.users = Array.isArray(listRes?.users) ? listRes.users : [];
+    return res.user;
+  }
+
   async resetUserPassword(userId, newPassword) {
+    const target = this.state.users.find((u) => u.id === userId);
+    const pwdCheck = checkPasswordRules(newPassword, target?.username || '');
+    if (!pwdCheck.valid) {
+      this.setUserAlert('Contraseña débil', pwdCheck.message, { code: 'VALIDATION_ERROR' });
+      return null;
+    }
     const res = await apiClient.updateUser(userId, { password: String(newPassword || '') });
     this.state.editingPasswordUserId = null;
     this.state.adminResetPasswordValue = '';
@@ -340,6 +479,11 @@ export class AppModel {
 
   async changeOwnPassword() {
     const d = this.state.passwordDraft;
+    const pwdCheck = checkPasswordRules(d.newPassword, this.state.currentUser?.username || '');
+    if (!pwdCheck.valid) {
+      this.setUserAlert('Contraseña débil', pwdCheck.message, { code: 'VALIDATION_ERROR' });
+      return false;
+    }
     if (String(d.newPassword || '') !== String(d.confirmPassword || '')) {
       this.setUserAlert('Las contraseñas no coinciden', 'Escribe la misma nueva contraseña en ambos campos.', { code: 'PASSWORD_MISMATCH' });
       return false;
@@ -373,12 +517,13 @@ export class AppModel {
   }
 
   async createStudent({ startExam = false } = {}) {
-    const name = String(this.state.studentDraft.name || '').trim();
-    if (!name) {
-      this.setUserAlert('Campo obligatorio', 'Introduce apellidos y nombre del alumno.', { code: 'STUDENT_NAME_REQUIRED' });
+    const validationErr = validateStudentFields(this.state.studentDraft);
+    if (validationErr) {
+      this.setUserAlert('Revisa los datos del alumno', validationErr, { code: 'VALIDATION_ERROR' });
       return { created: false };
     }
 
+    const name = String(this.state.studentDraft.name || '').trim();
     const existing = this.state.students.find((s) => normaliseText(s.name) === normaliseText(name));
     if (existing) {
       return { duplicateCandidate: existing };
@@ -434,6 +579,9 @@ export class AppModel {
 
   scheduleStudentSave(studentId, onSaved, onError) {
     this.cancelStudentDebounce();
+    const stu = this.state.selectedStudent;
+    if (!stu || stu.id !== studentId) return;
+    if (validateStudentFields(stu)) return;
     this._studentPersistTimer = window.setTimeout(() => {
       this.persistStudentField(studentId, { fromDebounce: true })
         .then((res) => onSaved?.(res))
@@ -453,6 +601,14 @@ export class AppModel {
         this.setUserAlert('Nombre obligatorio', 'El nombre del alumno no puede quedar vacío.', { code: 'STUDENT_NAME_REQUIRED' });
       }
       return { saved: false, restoredName: stu.name };
+    }
+
+    const validationErr = validateStudentFields(stu);
+    if (validationErr) {
+      if (!fromDebounce) {
+        this.setUserAlert('Formato no válido', validationErr, { code: 'VALIDATION_ERROR' });
+      }
+      return { saved: false, validationError: validationErr };
     }
 
     const res = await apiClient.updateStudent(stu.id, {
@@ -569,6 +725,7 @@ export class AppModel {
 
   scheduleExamSave(onError) {
     this.cancelExamDebounce();
+    if (this.state.current && validateExamMeta(this.state.current)) return;
     this._examPersistTimer = window.setTimeout(() => {
       this.persistCurrentExam().catch((err) => onError?.(err));
     }, 300);

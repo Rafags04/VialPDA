@@ -165,6 +165,7 @@ def get_authenticated_user(db_path: str) -> Optional[dict]:
         'displayName': user['displayName'],
         'role': user['role'],
         'active': user['active'],
+        'totpEnabled': bool(user.get('totpEnabled')),
         'createdAt': user['createdAt'],
         'updatedAt': user['updatedAt'],
     }
@@ -178,3 +179,42 @@ def establish_session(user: dict) -> str:
     csrf = secrets.token_urlsafe(32)
     session['csrf_token'] = csrf
     return csrf
+
+
+PENDING_2FA_TTL_SECONDS = 600
+
+
+def establish_pending_2fa_session(user: dict, mode: str) -> None:
+    session.clear()
+    session['pending_2fa_user_id'] = user['id']
+    session['pending_2fa_token_version'] = int(user.get('tokenVersion', 1))
+    session['pending_2fa_mode'] = 'verify' if mode == 'verify' else 'enroll'
+    session['pending_2fa_expires_at'] = int(time.time()) + PENDING_2FA_TTL_SECONDS
+
+
+def get_pending_2fa_context(db_path: str) -> Optional[dict]:
+    user_id = session.get('pending_2fa_user_id')
+    token_version = session.get('pending_2fa_token_version')
+    mode = session.get('pending_2fa_mode')
+    expires_at = session.get('pending_2fa_expires_at')
+    if not user_id or token_version is None or mode not in ('enroll', 'verify') or not expires_at:
+        return None
+
+    if int(time.time()) > int(expires_at):
+        session.clear()
+        return None
+
+    user = get_user_by_id(db_path, user_id, include_internal=True)
+    if not user or not user.get('active'):
+        session.clear()
+        return None
+
+    if int(user.get('tokenVersion', 0)) != int(token_version):
+        session.clear()
+        return None
+
+    return {'user': user, 'mode': mode}
+
+
+def clear_pending_2fa_session() -> None:
+    session.clear()

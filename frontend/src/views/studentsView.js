@@ -106,19 +106,19 @@ export function studentsView(model) {
           <div class="meta-grid">
             <div class="meta-cell">
               <label class="cell-label" for="new-student-name">APELLIDOS Y NOMBRE *</label>
-              <input id="new-student-name" type="text" class="bare-input" data-student-draft="name" value="${esc(draft.name)}" placeholder="Ej.: García López, María" autocomplete="off" />
+              <input id="new-student-name" type="text" class="bare-input" data-student-draft="name" data-input-kind="personName" value="${esc(draft.name)}" placeholder="Ej.: García López, María" maxlength="120" autocomplete="off" />
             </div>
             <div class="meta-cell">
-              <label class="cell-label">TELÉFONO</label>
-              <input type="tel" class="bare-input" data-student-draft="phone" value="${esc(draft.phone)}" placeholder="600 000 000" inputmode="tel" autocomplete="off" />
+              <label class="cell-label">TELÉFONO (SOLO NÚMEROS)</label>
+              <input type="tel" class="bare-input" data-student-draft="phone" data-input-kind="phone" value="${esc(draft.phone)}" placeholder="600000000" inputmode="numeric" pattern="\\d{9,15}" maxlength="15" autocomplete="off" />
             </div>
             <div class="meta-cell">
               <label class="cell-label">CORREO ELECTRÓNICO</label>
-              <input type="email" class="bare-input" data-student-draft="email" value="${esc(draft.email)}" placeholder="Opcional" inputmode="email" autocomplete="off" />
+              <input type="email" class="bare-input" data-student-draft="email" data-input-kind="email" value="${esc(draft.email)}" placeholder="Opcional (ej. alumno@correo.es)" inputmode="email" maxlength="120" autocomplete="off" />
             </div>
             <div class="meta-cell meta-cell-full">
               <label class="cell-label">OBSERVACIONES DEL ALUMNO</label>
-              <textarea class="bare-textarea" rows="2" data-student-draft="notes" placeholder="Horario, tipo de cambio, anotaciones...">${esc(draft.notes)}</textarea>
+              <textarea class="bare-textarea" rows="2" data-student-draft="notes" maxlength="4000" placeholder="Horario, tipo de cambio, anotaciones...">${esc(draft.notes)}</textarea>
             </div>
           </div>
           <div class="form-action-bar">

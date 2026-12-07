@@ -8,6 +8,12 @@ from backend.database import get_connection
 from backend.models.catalog_model import get_catalog_by_id
 from backend.models.rules import evaluate_simulation
 from backend.models.student_model import make_id, now_iso
+from backend.validators import (
+    sanitize_free_text,
+    validate_iso_date,
+    validate_person_name,
+    validate_vehicle,
+)
 
 VALID_TYPES = {'L', 'D', 'E'}
 DEFAULT_COUNTDOWN_MS = 25 * 60 * 1000
@@ -375,11 +381,16 @@ def create_exam(db_path: str, data: dict, evaluator_user_id: Optional[str] = Non
 
         now = now_iso()
         exam_id = str(data.get('id') or '').strip() or make_id('sim')
-        date = str(data.get('date') or local_today_iso()).strip()[:20] or local_today_iso()
-        zone = str(data.get('zone') or '').strip()[:160]
-        teacher = str(data.get('teacher') or '').strip()[:120]
-        vehicle = str(data.get('vehicle') or '').strip()[:120]
-        general_notes = str(data.get('generalNotes') or '')[:4000]
+        date = validate_iso_date(data.get('date')) if data.get('date') else local_today_iso()
+        zone = sanitize_free_text(data.get('zone'), max_len=160)
+        teacher = validate_person_name(
+            data.get('teacher'),
+            field_label='El nombre del profesor/evaluador',
+            required=False,
+            max_len=120,
+        )
+        vehicle = validate_vehicle(data.get('vehicle'))
+        general_notes = sanitize_free_text(data.get('generalNotes'), max_len=4000)
         faults = sanitize_faults(data.get('faults'), catalog_by_id=catalog_by_id)
         timers = sanitize_timers(data.get('timers'))
         status = 'finalized' if data.get('status') == 'finalized' else 'draft'
@@ -466,11 +477,24 @@ def update_exam(db_path: str, exam_id: str, data: dict) -> Optional[dict]:
         existing_faults = _load_faults_by_exam_ids(conn, [exam_id]).get(exam_id, [])
         current = _serialize_exam(existing, existing_faults)
 
-        date = str(data['date']).strip()[:20] if 'date' in data and data['date'] else current['date']
-        zone = str(data.get('zone') if 'zone' in data else current['zone']).strip()[:160]
-        teacher = str(data.get('teacher') if 'teacher' in data else current['teacher']).strip()[:120]
-        vehicle = str(data.get('vehicle') if 'vehicle' in data else current['vehicle']).strip()[:120]
-        general_notes = str(data.get('generalNotes') if 'generalNotes' in data else current['generalNotes'])[:4000]
+        date = validate_iso_date(data['date']) if 'date' in data and data['date'] else current['date']
+        zone = sanitize_free_text(data.get('zone'), max_len=160) if 'zone' in data else current['zone']
+        teacher = (
+            validate_person_name(
+                data.get('teacher'),
+                field_label='El nombre del profesor/evaluador',
+                required=False,
+                max_len=120,
+            )
+            if 'teacher' in data
+            else current['teacher']
+        )
+        vehicle = validate_vehicle(data.get('vehicle')) if 'vehicle' in data else current['vehicle']
+        general_notes = (
+            sanitize_free_text(data.get('generalNotes'), max_len=4000)
+            if 'generalNotes' in data
+            else current['generalNotes']
+        )
         faults = (
             sanitize_faults(data['faults'], catalog_by_id=catalog_by_id)
             if 'faults' in data

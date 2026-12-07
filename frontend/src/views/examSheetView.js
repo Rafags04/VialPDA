@@ -115,7 +115,7 @@ function timersDrawerHtml(model) {
                 <button type="button" class="t-btn ${countdownMinutes(countdown) === m ? 'is-selected' : ''}" data-action="set-countdown" data-minutes="${m}">${m}m</button>
               `).join('')}
               <label class="min-box">
-                <input id="countdown-minutes-input" type="number" min="1" max="180" step="1" data-timer-input="countdownMinutes" value="${countdownMinutes(countdown)}" aria-label="Minutos" />
+                <input id="countdown-minutes-input" type="number" min="1" max="180" step="1" inputmode="numeric" data-timer-input="countdownMinutes" data-input-kind="minutes" value="${countdownMinutes(countdown)}" aria-label="Minutos" />
                 <span>min</span>
               </label>
             </div>
@@ -151,15 +151,15 @@ function sheetExamMetaHtml(model) {
         <div class="meta-grid meta-grid-2">
           <div class="meta-cell">
             <label class="cell-label">MATRÍCULA / VEHÍCULO</label>
-            <input type="text" class="bare-input" data-field="vehicle" value="${esc(sim.vehicle)}" placeholder="Ej.: 1234-MNP" autocomplete="off" />
+            <input type="text" class="bare-input" data-field="vehicle" data-input-kind="vehicle" value="${esc(sim.vehicle)}" placeholder="Ej.: 1234-MNP" maxlength="20" autocomplete="off" />
           </div>
           <div class="meta-cell">
             <label class="cell-label">PROFESOR / EVALUADOR</label>
-            <input type="text" class="bare-input" data-field="teacher" value="${esc(sim.teacher)}" placeholder="Nombre evaluador" autocomplete="off" />
+            <input type="text" class="bare-input" data-field="teacher" data-input-kind="personName" value="${esc(sim.teacher)}" placeholder="Nombre evaluador" maxlength="120" autocomplete="off" />
           </div>
           <div class="meta-cell meta-cell-full">
             <label class="cell-label">OBSERVACIONES GENERALES DEL EXAMEN</label>
-            <textarea class="bare-textarea" rows="2" data-field="generalNotes" placeholder="Valoración general de la prueba...">${esc(sim.generalNotes)}</textarea>
+            <textarea class="bare-textarea" rows="2" data-field="generalNotes" maxlength="4000" placeholder="Valoración general de la prueba...">${esc(sim.generalNotes)}</textarea>
           </div>
         </div>
       ` : ''}

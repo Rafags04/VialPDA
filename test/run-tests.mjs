@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { countFaults, evaluateSimulation, levelName } from '../frontend/src/models/rules.js';
 import { escapeCsvCell } from '../frontend/src/services/exportService.js';
 import {
+  checkPasswordRules,
   extractSimulationsFromImport,
   formatDateEs,
   hasRunningTimers,
@@ -12,9 +13,12 @@ import {
   normalizeImportedStudent,
   parseLocalDate,
   pauseAllTimers,
+  sanitizeInputByType,
   validateCatalog,
   validateCountdownMinutes,
-  validateSimulationForPdf
+  validateExamMeta,
+  validateSimulationForPdf,
+  validateStudentFields
 } from '../frontend/src/models/validation.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -232,6 +236,31 @@ test('Exportación CSV neutraliza fórmulas peligrosas (CWE-1236)', () => {
   assertEqual(escapeCsvCell('García, Ana'), '"García, Ana"');
   assertEqual(escapeCsvCell(0), '"0"');
   assertEqual(escapeCsvCell(5), '"5"');
+});
+
+test('Sanitizado estricto en tiempo real por tipo de campo', () => {
+  assertEqual(sanitizeInputByType('phone', '600abc11-22*33'), '600112233');
+  assertEqual(sanitizeInputByType('personName', 'María123 !López'), 'María López');
+  assertEqual(sanitizeInputByType('username', 'Profe.Juan! 99'), 'profe.juan99');
+  assertEqual(sanitizeInputByType('vehicle', '1234-mnp!'), '1234-MNP');
+  assertEqual(sanitizeInputByType('totp', '12a34b5678'), '123456');
+  assertEqual(sanitizeInputByType('recoveryCode', 'ab12-cd34!'), 'AB12-CD34');
+});
+
+test('Política robusta de contraseñas y validación de alumno/examen', () => {
+  assert(!checkPasswordRules('Admin1234', 'admin').valid, 'Debe exigir símbolo');
+  assert(!checkPasswordRules('admin!2026', 'admin').valid, 'Debe exigir mayúscula y no contener usuario');
+  assert(!checkPasswordRules('Ab! 12345', 'admin').valid, 'No debe permitir espacios');
+  assert(checkPasswordRules('Autoescuela!2026', 'admin').valid, 'Contraseña robusta válida');
+
+  assert(validateStudentFields({ name: 'Juan 2', phone: '600112233' }).includes('números'));
+  assert(validateStudentFields({ name: 'Pérez, Juan', phone: '600abc112' }).includes('dígitos'));
+  assert(validateStudentFields({ name: 'Pérez, Juan', phone: '600112233', email: 'malcorreo' }).includes('correo'));
+  assertEqual(validateStudentFields({ name: 'Pérez, Juan', phone: '600112233', email: 'juan@test.es' }), '');
+
+  assert(validateExamMeta({ date: '2026-02-30', teacher: 'Luis', vehicle: '1234-MNP' }).includes('fecha'));
+  assert(validateExamMeta({ date: '2026-12-07', teacher: 'Luis 1', vehicle: '1234-MNP' }).includes('números'));
+  assertEqual(validateExamMeta({ date: '2026-12-07', teacher: 'Luis García', vehicle: '1234-MNP' }), '');
 });
 
 console.log(`\nResultado: ${passed} tests correctos, ${failed} fallidos.\n`);
