@@ -119,6 +119,13 @@ export class AppController {
       const updated = await this.model.resetUserPassword(userId, newPwd);
       if (updated) this.view.showToast(this.model, `Clave actualizada para ${updated.username}`);
       this.renderAndSync();
+      return;
+    }
+
+    if (kind === 'save-legal-config') {
+      const saved = await this.model.saveLegalConfig();
+      if (saved) this.view.showToast(this.model, 'Configuración RGPD y legal guardada');
+      this.renderAndSync();
     }
   }
 
@@ -186,6 +193,46 @@ export class AppController {
       if (this.model.clearUserAlert()) this.renderAndSync();
       return;
     }
+
+    if (action === 'open-legal') {
+      const tab = target.dataset.tab;
+      state.legalModalTab = ['aviso', 'privacidad', 'cookies'].includes(tab) ? tab : 'privacidad';
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'close-legal') {
+      state.legalModalTab = null;
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'dismiss-cookie-notice') {
+      this.model.dismissCookieNoticeState();
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'mark-student-rgpd') {
+      const updated = await this.model.markStudentRgpdInformed(target.dataset.id);
+      if (updated) this.view.showToast(this.model, 'Información RGPD registrada');
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'purge-expired-students') {
+      const count = Number(state.retentionSummary?.expiredStudentsCount || 0);
+      if (count <= 0) return;
+      const cutoff = state.retentionSummary?.cutoffDate || '';
+      if (!window.confirm(`¿Eliminar definitivamente los ${count} expediente(s) de alumnos sin actividad desde antes del ${cutoff}? Esta supresión RGPD borrará sus fichas y exámenes de forma irreversible.`)) {
+        return;
+      }
+      const res = await this.model.purgeExpiredStudents();
+      this.view.showToast(this.model, `Purgados ${res?.purgedStudents || 0} expediente(s) vencido(s)`);
+      this.renderAndSync();
+      return;
+    }
+
     this.model.clearUserAlert();
 
     if (action === 'logout') {
@@ -631,8 +678,12 @@ export class AppController {
         this.model.scheduleExamSave((err) => this.showUserError(err, 'save'));
       }
 
-      if (target.dataset.studentDraft) {
+      if (target.dataset.studentDraft && target.type !== 'checkbox') {
         this.model.updateStudentDraftField(target.dataset.studentDraft, target.value);
+      }
+
+      if (target.dataset.legalField) {
+        this.model.state.legalDraft[target.dataset.legalField] = target.value;
       }
 
       if (target.dataset.studentField) {
@@ -667,6 +718,10 @@ export class AppController {
       try {
         if (target.dataset.newUserField && target.type === 'radio') {
           this.model.state.newUserDraft[target.dataset.newUserField] = target.value;
+        }
+
+        if (target.dataset.studentDraft === 'rgpdInformed' && target.type === 'checkbox') {
+          this.model.updateStudentDraftField('rgpdInformed', Boolean(target.checked));
         }
 
         if (target.dataset.field && this.model.state.current) {
@@ -751,9 +806,16 @@ export class AppController {
     });
 
     window.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && this.model.state.openFault) {
-        this.model.state.openFault = null;
-        this.renderAndSync();
+      if (event.key === 'Escape') {
+        if (this.model.state.legalModalTab) {
+          this.model.state.legalModalTab = null;
+          this.renderAndSync();
+          return;
+        }
+        if (this.model.state.openFault) {
+          this.model.state.openFault = null;
+          this.renderAndSync();
+        }
       }
     });
 

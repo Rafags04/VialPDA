@@ -10,6 +10,7 @@ import {
 } from './examSheetView.js';
 import { headerView } from './headerView.js';
 import { alertBannerHtml, effectiveElapsed, esc, formatClock, toastHtml } from './helpers.js';
+import { cookieNoticeBannerHtml, legalFooterHtml, legalModalHtml } from './legalView.js';
 import { studentDetailView } from './studentDetailView.js';
 import { studentsRowsInnerHtml, studentsView } from './studentsView.js';
 import { usersView } from './usersView.js';
@@ -43,6 +44,9 @@ export class AppView {
       ${headerView(model)}
       ${alertBannerHtml(state.userAlert)}
       ${bodyHtml}
+      ${legalFooterHtml(model)}
+      ${cookieNoticeBannerHtml(model)}
+      ${legalModalHtml(model)}
       <div id="status-toast">${toastHtml(state.toast)}</div>
     `;
   }

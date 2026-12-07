@@ -26,6 +26,7 @@ services:
   db-admin:
     image: adminer:latest
     container_name: simulador-pda-adminer
+    profiles: ["adminer"]
     depends_on:
       db:
         condition: service_healthy

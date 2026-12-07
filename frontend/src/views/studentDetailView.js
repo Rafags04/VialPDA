@@ -93,6 +93,11 @@ export function studentDetailView(model) {
               · <strong>${exams.length}</strong> ${exams.length === 1 ? 'examen' : 'exámenes'}
               ${exams.length > 0 ? `(${aptosCount} apto${aptosCount === 1 ? '' : 's'} / ${exams.length - aptosCount} no apto${exams.length - aptosCount === 1 ? '' : 's'})` : ''}
             </p>
+            <div class="rgpd-status-row">
+              ${student.rgpdInformedAt
+                ? `<span class="rgpd-badge is-ok">RGPD informado el ${formatDateEs(student.rgpdInformedAt)}</span>`
+                : `<span class="rgpd-badge is-pending">Sin registro de información RGPD</span> <button type="button" class="t-tag-btn" data-action="mark-student-rgpd" data-id="${esc(student.id)}">Registrar información RGPD</button>`}
+            </div>
             ${student.notes && !state.showStudentEdit ? `<p class="student-notes-preview">${esc(student.notes)}</p>` : ''}
           </div>
           <div class="student-summary-cta">
@@ -123,7 +128,7 @@ export function studentDetailView(model) {
               </div>
             </div>
             <div class="form-action-bar form-action-between">
-              <button type="button" class="t-btn t-btn-danger-text" data-action="delete-student" data-id="${esc(student.id)}">Eliminar alumno y su ficha</button>
+              <button type="button" class="t-btn t-btn-danger-text" data-action="delete-student" data-id="${esc(student.id)}">Supresión definitiva (RGPD)</button>
               <button type="button" class="t-btn" data-action="toggle-student-edit">Listo</button>
             </div>
           </div>
@@ -133,7 +138,7 @@ export function studentDetailView(model) {
       <section class="form-section">
         <div class="section-bar">
           <span>EXÁMENES REALIZADOS POR EL ALUMNO (${exams.length}${finalizedCount < exams.length ? ` · ${exams.length - finalizedCount} en curso` : ''})</span>
-          ${exams.length > 0 ? `<button type="button" class="bar-toggle-btn" data-action="export-student-json" data-id="${esc(student.id)}">Exportar alumno (.json)</button>` : ''}
+          <button type="button" class="bar-toggle-btn" data-action="export-student-json" data-id="${esc(student.id)}">Portabilidad RGPD (.json)</button>
         </div>
 
         ${exams.length ? `

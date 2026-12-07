@@ -11,12 +11,8 @@ CREATE DATABASE IF NOT EXISTS simulador_pda
 
 USE simulador_pda;
 
--- Control de versiones de esquema (migraciones aplicadas)
-CREATE TABLE IF NOT EXISTS schema_migrations (
-  version VARCHAR(64) PRIMARY KEY,
-  description VARCHAR(255) NOT NULL DEFAULT '',
-  applied_at VARCHAR(40) NOT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+-- Eliminar tabla heredada de migraciones si existiera
+DROP TABLE IF EXISTS schema_migrations;
 
 -- Profesores y administradores
 CREATE TABLE IF NOT EXISTS users (
@@ -42,6 +38,7 @@ CREATE TABLE IF NOT EXISTS students (
   phone VARCHAR(60) NOT NULL DEFAULT '',
   email VARCHAR(160) NOT NULL DEFAULT '',
   notes TEXT NOT NULL,
+  rgpd_informed_at VARCHAR(40) NOT NULL DEFAULT '',
   created_at VARCHAR(40) NOT NULL,
   updated_at VARCHAR(40) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -99,12 +96,6 @@ CREATE TABLE IF NOT EXISTS settings (
   setting_key VARCHAR(120) PRIMARY KEY,
   value_json TEXT NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- Registrar las migraciones ya creadas por este script para que el backend no intente recrearlas
-INSERT IGNORE INTO schema_migrations (version, description, applied_at) VALUES
-  ('001_initial_schema', 'Tablas iniciales: users, students, exams, settings', CONCAT(DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%dT%H:%i:%s'), '.000Z')),
-  ('002_normalize_exam_faults', 'Normalizar faltas en exam_faults y columnas resumen/evaluador en exams', CONCAT(DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%dT%H:%i:%s'), '.000Z')),
-  ('003_add_user_totp', 'Añadir autenticación 2FA TOTP y códigos de recuperación en users', CONCAT(DATE_FORMAT(UTC_TIMESTAMP(), '%Y-%m-%dT%H:%i:%s'), '.000Z'));
 
 -- ============================================================================
 -- Usuario dedicado para la aplicación (reemplaza el marcador por la clave de tu .env)

@@ -15,9 +15,25 @@ import {
   validateUsernameFormat
 } from './validation.js';
 import { apiClient, setCsrfToken } from '../services/apiClient.js';
-import { getStoredWakeLockPreference, setStoredWakeLockPreference } from '../services/deviceService.js';
+import {
+  dismissCookieNotice,
+  getStoredWakeLockPreference,
+  isCookieNoticeDismissed,
+  setStoredWakeLockPreference
+} from '../services/deviceService.js';
 
 const DEFAULT_COUNTDOWN_MINUTES = 25;
+
+export function emptyLegalDraft(legal = {}) {
+  return {
+    entityName: String(legal?.entityName || ''),
+    nif: String(legal?.nif || ''),
+    address: String(legal?.address || ''),
+    email: String(legal?.email || ''),
+    dpoContact: String(legal?.dpoContact || ''),
+    retentionMonths: Number(legal?.retentionMonths || 24)
+  };
+}
 
 export function makeId(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
@@ -35,7 +51,7 @@ export function normaliseText(value) {
 }
 
 export function emptyStudentDraft() {
-  return { name: '', phone: '', email: '', notes: '' };
+  return { name: '', phone: '', email: '', notes: '', rgpdInformed: false };
 }
 
 export function emptyAuthForm() {
@@ -144,6 +160,11 @@ export class AppModel {
       busyExamId: null,
       loading: false,
       wakeLockEnabled: getStoredWakeLockPreference(),
+      cookieNoticeDismissed: isCookieNoticeDismissed(),
+      legalInfo: null,
+      legalDraft: emptyLegalDraft(),
+      retentionSummary: null,
+      legalModalTab: null,
       studentDraft: emptyStudentDraft()
     };
 
@@ -154,7 +175,14 @@ export class AppModel {
 
   async init() {
     this.state.loading = true;
-    const me = await apiClient.getAuthMe();
+    const [me, legalInfo] = await Promise.all([
+      apiClient.getAuthMe(),
+      apiClient.getLegalInfo().catch(() => null)
+    ]);
+    if (legalInfo) {
+      this.state.legalInfo = legalInfo;
+      this.state.legalDraft = emptyLegalDraft(legalInfo.legal);
+    }
     setCsrfToken(me?.csrfToken || '');
 
     if (me?.needsSetup) {
@@ -240,6 +268,8 @@ export class AppModel {
     this.state.studentDraft = emptyStudentDraft();
     this.state.newUserDraft = emptyNewUserDraft();
     this.state.passwordDraft = emptyPasswordDraft();
+    this.state.retentionSummary = null;
+    this.state.legalModalTab = null;
   }
 
   async setupAdmin() {
@@ -398,12 +428,70 @@ export class AppModel {
     this.state.editingPasswordUserId = null;
     this.state.adminResetPasswordValue = '';
     if (this.state.currentUser?.role === 'admin') {
-      const res = await apiClient.listUsers();
-      this.state.users = Array.isArray(res?.users) ? res.users : [];
+      const [usersRes, legalInfo, retention] = await Promise.all([
+        apiClient.listUsers(),
+        apiClient.getLegalInfo().catch(() => null),
+        apiClient.getRetentionSummary().catch(() => null)
+      ]);
+      this.state.users = Array.isArray(usersRes?.users) ? usersRes.users : [];
+      if (legalInfo) {
+        this.state.legalInfo = legalInfo;
+        this.state.legalDraft = emptyLegalDraft(legalInfo.legal);
+      }
+      this.state.retentionSummary = retention;
     } else {
       this.state.users = [];
+      this.state.retentionSummary = null;
     }
     this.state.screen = 'users';
+  }
+
+  dismissCookieNoticeState() {
+    dismissCookieNotice();
+    this.state.cookieNoticeDismissed = true;
+  }
+
+  async saveLegalConfig() {
+    const d = this.state.legalDraft || {};
+    const res = await apiClient.updateLegalConfig({
+      entityName: String(d.entityName || '').trim(),
+      nif: String(d.nif || '').trim(),
+      address: String(d.address || '').trim(),
+      email: String(d.email || '').trim(),
+      dpoContact: String(d.dpoContact || '').trim(),
+      retentionMonths: Number(d.retentionMonths || 24)
+    });
+    const [legalInfo, retention] = await Promise.all([
+      apiClient.getLegalInfo().catch(() => null),
+      apiClient.getRetentionSummary().catch(() => null)
+    ]);
+    if (legalInfo) {
+      this.state.legalInfo = legalInfo;
+      this.state.legalDraft = emptyLegalDraft(legalInfo.legal);
+    } else if (res?.legal) {
+      this.state.legalDraft = emptyLegalDraft(res.legal);
+    }
+    this.state.retentionSummary = retention;
+    return res?.legal;
+  }
+
+  async purgeExpiredStudents() {
+    const res = await apiClient.purgeExpiredStudents();
+    const [retention] = await Promise.all([
+      apiClient.getRetentionSummary().catch(() => null),
+      this.refreshStudents()
+    ]);
+    this.state.retentionSummary = retention;
+    return res;
+  }
+
+  async markStudentRgpdInformed(studentId) {
+    const res = await apiClient.updateStudent(studentId, { rgpdInformed: true });
+    if (res?.student) {
+      this.state.selectedStudent = res.student;
+      await this.refreshStudents();
+    }
+    return res?.student;
   }
 
   async createUserAccount() {
@@ -517,6 +605,14 @@ export class AppModel {
   }
 
   async createStudent({ startExam = false } = {}) {
+    if (!this.state.studentDraft.rgpdInformed) {
+      this.setUserAlert(
+        'Confirmación RGPD requerida',
+        'Marca la casilla confirmando que el alumno ha sido informado del tratamiento de sus datos antes de guardar la ficha.',
+        { code: 'RGPD_CONFIRMATION_REQUIRED' }
+      );
+      return { created: false };
+    }
     const validationErr = validateStudentFields(this.state.studentDraft);
     if (validationErr) {
       this.setUserAlert('Revisa los datos del alumno', validationErr, { code: 'VALIDATION_ERROR' });
@@ -537,7 +633,8 @@ export class AppModel {
       name: String(this.state.studentDraft.name || '').trim(),
       phone: String(this.state.studentDraft.phone || '').trim(),
       email: String(this.state.studentDraft.email || '').trim(),
-      notes: String(this.state.studentDraft.notes || '').trim()
+      notes: String(this.state.studentDraft.notes || '').trim(),
+      rgpdInformed: Boolean(this.state.studentDraft.rgpdInformed)
     };
 
     const res = await apiClient.createStudent(payload);

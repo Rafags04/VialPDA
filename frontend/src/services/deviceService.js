@@ -1,6 +1,23 @@
 const WAKE_LOCK_STORAGE_KEY = 'simulador_pda_wake_lock';
+const COOKIE_NOTICE_STORAGE_KEY = 'simulador_pda_cookie_notice_v1';
 
 let wakeLockSentinel = null;
+
+export function isCookieNoticeDismissed() {
+  try {
+    return window.localStorage.getItem(COOKIE_NOTICE_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function dismissCookieNotice() {
+  try {
+    window.localStorage.setItem(COOKIE_NOTICE_STORAGE_KEY, '1');
+  } catch {
+    // Modo privado o almacenamiento deshabilitado
+  }
+}
 
 export function getStoredWakeLockPreference() {
   try {

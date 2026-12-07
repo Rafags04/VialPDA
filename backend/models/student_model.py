@@ -38,6 +38,7 @@ def _serialize_student(row) -> dict:
         'phone': row['phone'],
         'email': row['email'],
         'notes': row['notes'],
+        'rgpdInformedAt': row['rgpd_informed_at'] or '',
         'createdAt': row['created_at'],
         'updatedAt': row['updated_at'],
     }
@@ -47,7 +48,7 @@ def list_students(db_path: str, query: str = '') -> List[dict]:
     q = normalize_text(query).strip()
     with get_connection(db_path) as conn:
         student_rows = conn.execute(
-            text('SELECT id, name, phone, email, notes, created_at, updated_at FROM students')
+            text('SELECT id, name, phone, email, notes, rgpd_informed_at, created_at, updated_at FROM students')
         ).mappings().fetchall()
         exam_rows = conn.execute(
             text(
@@ -111,7 +112,7 @@ def list_students(db_path: str, query: str = '') -> List[dict]:
 def get_student(db_path: str, student_id: str) -> Optional[dict]:
     with get_connection(db_path) as conn:
         row = conn.execute(
-            text('SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = :id'),
+            text('SELECT id, name, phone, email, notes, rgpd_informed_at, created_at, updated_at FROM students WHERE id = :id'),
             {'id': student_id},
         ).mappings().fetchone()
         return _serialize_student(row) if row else None
@@ -131,6 +132,14 @@ def create_student(db_path: str, data: dict) -> dict:
     email = validate_email(data.get('email'))
     notes = sanitize_free_text(data.get('notes'), max_len=4000)
     now = now_iso()
+    raw_rgpd = sanitize_free_text(data.get('rgpdInformedAt'), max_len=40)
+    if raw_rgpd:
+        rgpd_informed_at = raw_rgpd
+    elif bool(data.get('rgpdInformed')):
+        rgpd_informed_at = now
+    else:
+        rgpd_informed_at = ''
+
     student_id = str(data.get('id') or '').strip() or make_id('stu')
     created_at = str(data.get('createdAt') or now)[:40]
     updated_at = str(data.get('updatedAt') or now)[:40]
@@ -139,8 +148,8 @@ def create_student(db_path: str, data: dict) -> dict:
         conn.execute(
             text(
                 '''
-                INSERT INTO students (id, name, phone, email, notes, created_at, updated_at)
-                VALUES (:id, :name, :phone, :email, :notes, :created_at, :updated_at)
+                INSERT INTO students (id, name, phone, email, notes, rgpd_informed_at, created_at, updated_at)
+                VALUES (:id, :name, :phone, :email, :notes, :rgpd_informed_at, :created_at, :updated_at)
                 '''
             ),
             {
@@ -149,12 +158,13 @@ def create_student(db_path: str, data: dict) -> dict:
                 'phone': phone,
                 'email': email,
                 'notes': notes,
+                'rgpd_informed_at': rgpd_informed_at,
                 'created_at': created_at,
                 'updated_at': updated_at,
             },
         )
         row = conn.execute(
-            text('SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = :id'),
+            text('SELECT id, name, phone, email, notes, rgpd_informed_at, created_at, updated_at FROM students WHERE id = :id'),
             {'id': student_id},
         ).mappings().fetchone()
     return _serialize_student(row)
@@ -180,20 +190,23 @@ def upsert_student(db_path: str, data: dict) -> Optional[dict]:
         email = ''
     notes = sanitize_free_text(data.get('notes'), max_len=4000)
     now = now_iso()
+    raw_rgpd = sanitize_free_text(data.get('rgpdInformedAt'), max_len=40)
+    rgpd_informed_at = raw_rgpd or (now if bool(data.get('rgpdInformed')) else '')
     created_at = str(data.get('createdAt') or now)[:40]
     updated_at = str(data.get('updatedAt') or now)[:40]
 
     with get_connection(db_path) as conn:
         existing = conn.execute(
-            text('SELECT id FROM students WHERE id = :id'),
+            text('SELECT id, rgpd_informed_at FROM students WHERE id = :id'),
             {'id': student_id},
         ).mappings().fetchone()
         if existing:
+            kept_rgpd = rgpd_informed_at or (existing['rgpd_informed_at'] or '')
             conn.execute(
                 text(
                     '''
                     UPDATE students
-                    SET name = :name, phone = :phone, email = :email, notes = :notes, updated_at = :updated_at
+                    SET name = :name, phone = :phone, email = :email, notes = :notes, rgpd_informed_at = :rgpd_informed_at, updated_at = :updated_at
                     WHERE id = :id
                     '''
                 ),
@@ -203,6 +216,7 @@ def upsert_student(db_path: str, data: dict) -> Optional[dict]:
                     'phone': phone,
                     'email': email,
                     'notes': notes,
+                    'rgpd_informed_at': kept_rgpd,
                     'updated_at': updated_at,
                 },
             )
@@ -214,8 +228,8 @@ def upsert_student(db_path: str, data: dict) -> Optional[dict]:
             conn.execute(
                 text(
                     '''
-                    INSERT INTO students (id, name, phone, email, notes, created_at, updated_at)
-                    VALUES (:id, :name, :phone, :email, :notes, :created_at, :updated_at)
+                    INSERT INTO students (id, name, phone, email, notes, rgpd_informed_at, created_at, updated_at)
+                    VALUES (:id, :name, :phone, :email, :notes, :rgpd_informed_at, :created_at, :updated_at)
                     '''
                 ),
                 {
@@ -224,12 +238,13 @@ def upsert_student(db_path: str, data: dict) -> Optional[dict]:
                     'phone': phone,
                     'email': email,
                     'notes': notes,
+                    'rgpd_informed_at': rgpd_informed_at,
                     'created_at': created_at,
                     'updated_at': updated_at,
                 },
             )
         row = conn.execute(
-            text('SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = :id'),
+            text('SELECT id, name, phone, email, notes, rgpd_informed_at, created_at, updated_at FROM students WHERE id = :id'),
             {'id': student_id},
         ).mappings().fetchone()
     return _serialize_student(row)
@@ -241,7 +256,7 @@ def update_student(db_path: str, student_id: str, data: dict) -> Optional[dict]:
 
     with get_connection(db_path) as conn:
         existing = conn.execute(
-            text('SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = :id'),
+            text('SELECT id, name, phone, email, notes, rgpd_informed_at, created_at, updated_at FROM students WHERE id = :id'),
             {'id': student_id},
         ).mappings().fetchone()
         if not existing:
@@ -261,11 +276,17 @@ def update_student(db_path: str, student_id: str, data: dict) -> Optional[dict]:
         notes = sanitize_free_text(data.get('notes'), max_len=4000) if 'notes' in data else (existing['notes'] or '')
         updated_at = now_iso()
 
+        rgpd_informed_at = existing['rgpd_informed_at'] or ''
+        if 'rgpdInformedAt' in data:
+            rgpd_informed_at = sanitize_free_text(data.get('rgpdInformedAt'), max_len=40)
+        elif data.get('rgpdInformed') is True and not rgpd_informed_at:
+            rgpd_informed_at = updated_at
+
         conn.execute(
             text(
                 '''
                 UPDATE students
-                SET name = :name, phone = :phone, email = :email, notes = :notes, updated_at = :updated_at
+                SET name = :name, phone = :phone, email = :email, notes = :notes, rgpd_informed_at = :rgpd_informed_at, updated_at = :updated_at
                 WHERE id = :id
                 '''
             ),
@@ -275,6 +296,7 @@ def update_student(db_path: str, student_id: str, data: dict) -> Optional[dict]:
                 'phone': phone,
                 'email': email,
                 'notes': notes,
+                'rgpd_informed_at': rgpd_informed_at,
                 'updated_at': updated_at,
             },
         )
@@ -286,7 +308,7 @@ def update_student(db_path: str, student_id: str, data: dict) -> Optional[dict]:
             )
 
         row = conn.execute(
-            text('SELECT id, name, phone, email, notes, created_at, updated_at FROM students WHERE id = :id'),
+            text('SELECT id, name, phone, email, notes, rgpd_informed_at, created_at, updated_at FROM students WHERE id = :id'),
             {'id': student_id},
         ).mappings().fetchone()
         return _serialize_student(row)

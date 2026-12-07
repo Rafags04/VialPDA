@@ -148,10 +148,12 @@ export function headerView(model) {
           ${state.showNewStudentForm ? 'Cerrar alta' : '+ Nuevo'}
         </button>
         <div class="dgt-head-actions">
-          <button type="button" class="dgt-head-link ${state.showBackupsBar ? 'is-active' : ''}" data-action="toggle-backups">
-            Copias ${state.showBackupsBar ? '▴' : '▾'}
-          </button>
-          <button type="button" class="dgt-head-link" data-action="open-users" title="${isAdmin ? 'Gestionar usuarios autorizados' : 'Cambiar mi contraseña'}">
+          ${isAdmin ? `
+            <button type="button" class="dgt-head-link ${state.showBackupsBar ? 'is-active' : ''}" data-action="toggle-backups">
+              Copias ${state.showBackupsBar ? '▴' : '▾'}
+            </button>
+          ` : ''}
+          <button type="button" class="dgt-head-link" data-action="open-users" title="${isAdmin ? 'Gestionar usuarios y protección de datos' : 'Cambiar mi contraseña'}">
             ${isAdmin ? 'Accesos' : 'Clave'}
           </button>
           <button type="button" class="dgt-head-link" data-action="logout" title="Cerrar sesión">Salir</button>

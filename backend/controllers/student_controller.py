@@ -61,6 +61,7 @@ def export_student_action(student_id: str):
     return {
         'exportedAt': now_iso(),
         'version': '1.0.0',
+        'rgpdNotice': 'Exportación de datos personales conforme a los arts. 15 y 20 del RGPD (UE 2016/679).',
         'students': [student],
         'simulations': exams,
     }, 200

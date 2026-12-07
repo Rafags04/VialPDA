@@ -54,7 +54,8 @@ def create_app(test_config=None):
         MAX_CONTENT_LENGTH=MAX_IMPORT_BYTES,
         SECRET_KEY=sec['SECRET_KEY'],
         SESSION_COOKIE_HTTPONLY=True,
-        SESSION_COOKIE_SAMESITE='Lax',
+        SESSION_COOKIE_SAMESITE='Strict',
+        SESSION_COOKIE_PATH='/',
         SESSION_COOKIE_SECURE=sec['COOKIE_SECURE'],
         PERMANENT_SESSION_LIFETIME=timedelta(days=sec['SESSION_DAYS']),
         ALLOWED_IPS=sec['ALLOWED_IPS'],
@@ -68,6 +69,11 @@ def create_app(test_config=None):
             overrides['DATABASE_URL'] = resolved
             overrides['DB_PATH'] = resolved
         app.config.update(overrides)
+
+    if not (test_config and 'SESSION_COOKIE_NAME' in test_config):
+        app.config['SESSION_COOKIE_NAME'] = (
+            '__Host-pda_session' if app.config.get('SESSION_COOKIE_SECURE') else 'pda_session'
+        )
 
     if app.config.get('TRUST_PROXY', 0) > 0:
         hops = int(app.config['TRUST_PROXY'])
@@ -105,6 +111,9 @@ def create_app(test_config=None):
         response.headers['Cross-Origin-Opener-Policy'] = 'same-origin'
         response.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
         response.headers['Content-Security-Policy'] = CSP_POLICY
+        response.headers['X-Robots-Tag'] = 'noindex, nofollow, noarchive'
+        response.headers['X-Permitted-Cross-Domain-Policies'] = 'none'
+        response.headers.pop('X-Powered-By', None)
         if request.is_secure:
             response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
         if request.path.startswith('/api/'):
@@ -127,6 +136,12 @@ def create_app(test_config=None):
         if request.path.startswith('/api/'):
             return jsonify({'error': 'Recurso no encontrado.', 'code': 'NOT_FOUND'}), 404
         return 'Not Found', 404
+
+    @app.errorhandler(405)
+    def handle_405(err):
+        if request.path.startswith('/api/'):
+            return jsonify({'error': 'Método no permitido.', 'code': 'METHOD_NOT_ALLOWED'}), 405
+        return 'Method Not Allowed', 405
 
     @app.errorhandler(413)
     def handle_413(err):

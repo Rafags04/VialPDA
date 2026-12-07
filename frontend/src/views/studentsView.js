@@ -69,10 +69,11 @@ export function studentsView(model) {
   const draft = state.studentDraft;
   const openDraftSim = state.openDraftExam;
   const totalExams = state.students.reduce((sum, s) => sum + Number(s.examCount || 0), 0);
+  const isAdmin = state.currentUser?.role === 'admin';
 
   return `
     <main class="dgt-sheet">
-      ${state.showBackupsBar ? `
+      ${isAdmin && state.showBackupsBar ? `
         <section class="form-section backups-drawer">
           <div class="section-bar">
             <span>COPIAS DE SEGURIDAD (BASE DE DATOS DEL SERVIDOR)</span>
@@ -119,6 +120,15 @@ export function studentsView(model) {
             <div class="meta-cell meta-cell-full">
               <label class="cell-label">OBSERVACIONES DEL ALUMNO</label>
               <textarea class="bare-textarea" rows="2" data-student-draft="notes" maxlength="4000" placeholder="Horario, tipo de cambio, anotaciones...">${esc(draft.notes)}</textarea>
+            </div>
+            <div class="meta-cell meta-cell-full">
+              <div class="rgpd-notice-box">
+                <label class="inline-check rgpd-check">
+                  <input type="checkbox" data-student-draft="rgpdInformed" ${draft.rgpdInformed ? 'checked' : ''} />
+                  <span><strong>Protección de datos (RGPD) *:</strong> Confirmo que el alumno ha sido informado de que sus datos y simulacros se tratarán exclusivamente para su evaluación práctica y seguimiento formativo, pudiendo ejercer sus derechos ARSULIPO en cualquier momento.</span>
+                </label>
+                <button type="button" class="legal-link-btn" data-action="open-legal" data-tab="privacidad">Ver Política de Privacidad completa</button>
+              </div>
             </div>
           </div>
           <div class="form-action-bar">

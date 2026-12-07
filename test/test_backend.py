@@ -6,12 +6,12 @@ import sqlite3
 import tempfile
 import time
 import unittest
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from backend import create_app
 from backend.config import describe_database_target, load_dotenv_file
 from backend.database import dispose_engine, get_connection, init_db
-from backend.migrations import MIGRATIONS, m001_initial_schema, m002_normalize_exam_faults, m003_add_user_totp
+from backend.migrations import MIGRATIONS, m001_initial_schema, m002_normalize_exam_faults, m003_add_user_totp, m004_add_student_rgpd
 from backend.security import LoginRateLimiter
 from backend.totp import compute_totp
 
@@ -72,7 +72,9 @@ class BackendMvcTestCase(unittest.TestCase):
     def test_health_and_catalog(self):
         res_health = self.client.get('/health')
         self.assertEqual(res_health.status_code, 200)
-        self.assertEqual(res_health.get_json(), {'status': 'ok', 'database': 'ok', 'dialect': 'sqlite'})
+        health_json = res_health.get_json()
+        self.assertEqual(health_json, {'status': 'ok'})
+        self.assertNotIn('dialect', health_json)
 
         res_cat = self.client.get('/api/catalog')
         self.assertEqual(res_cat.status_code, 200)
@@ -284,11 +286,16 @@ class BackendMvcTestCase(unittest.TestCase):
         self.assertEqual(v_res.status_code, 200)
         t_csrf = v_res.get_json()['csrfToken']
 
-        # Profesor puede leer/crear alumnos, pero NO gestionar usuarios
+        # Profesor puede leer/crear alumnos, pero NO gestionar usuarios, backups ni RGPD admin
         self.assertEqual(teacher_client.get('/api/students').status_code, 200)
         r_create_stu = teacher_client.post('/api/students', json={'name': 'Alumno de Luis'}, headers={'X-CSRF-Token': t_csrf})
         self.assertEqual(r_create_stu.status_code, 201)
         self.assertEqual(teacher_client.get('/api/users').status_code, 403)
+        self.assertEqual(teacher_client.get('/api/backup/export').status_code, 403)
+        self.assertEqual(teacher_client.post('/api/backup/import', json={}, headers={'X-CSRF-Token': t_csrf}).status_code, 403)
+        self.assertEqual(teacher_client.put('/api/legal', json={'entityName': 'Test'}, headers={'X-CSRF-Token': t_csrf}).status_code, 403)
+        self.assertEqual(teacher_client.get('/api/rgpd/retention').status_code, 403)
+        self.assertEqual(teacher_client.post('/api/rgpd/purge-expired', json={}, headers={'X-CSRF-Token': t_csrf}).status_code, 403)
 
         # Admin revoca acceso al profesor -> su sesión activa pasa a recibir 401 al instante
         rev = self.client.put(f'/api/users/{teacher_id}', json={'active': False}, headers=self._headers())
@@ -322,15 +329,21 @@ class BackendMvcTestCase(unittest.TestCase):
         finally:
             dispose_engine(restricted_db)
 
-    def test_schema_migrations_and_normalized_exam_faults(self):
-        # Migraciones aplicadas e idempotencia
+    def test_schema_migrations_removed_and_normalized_exam_faults(self):
+        # La tabla schema_migrations no debe existir y si existiera previamente se elimina al iniciar
         with get_connection(self.db_path) as conn:
-            migs = [
-                r['version']
-                for r in conn.execute(text('SELECT version FROM schema_migrations ORDER BY version ASC')).mappings().fetchall()
-            ]
-        self.assertEqual(migs, [entry[0] for entry in MIGRATIONS])
-        self.assertEqual(init_db(self.db_path), [])
+            tables_before = set(inspect(conn).get_table_names())
+            self.assertNotIn('schema_migrations', tables_before)
+            conn.execute(text('CREATE TABLE schema_migrations (version VARCHAR(64) PRIMARY KEY)'))
+
+        applied = init_db(self.db_path)
+        self.assertEqual(applied, [entry[0] for entry in MIGRATIONS])
+
+        with get_connection(self.db_path) as conn:
+            tables_after = set(inspect(conn).get_table_names())
+            self.assertNotIn('schema_migrations', tables_after)
+            student_cols = {c['name'] for c in inspect(conn).get_columns('students')}
+            self.assertIn('rgpd_informed_at', student_cols)
 
         sid = self.client.post('/api/students', json={'name': 'Ruiz, Carlos'}, headers=self._headers()).get_json()['student']['id']
         ex_res = self.client.post('/api/exams', json={
@@ -486,13 +499,15 @@ class BackendMvcTestCase(unittest.TestCase):
     def test_mysql_ddl_generation_is_valid(self):
         ddl_m1 = '\n'.join(m001_initial_schema.get_ddl_statements('mysql'))
         ddl_m2 = '\n'.join(m002_normalize_exam_faults.get_ddl_statements('mysql'))
-        combined = ddl_m1 + '\n' + ddl_m2
+        ddl_m4 = '\n'.join(m004_add_student_rgpd.get_ddl_statements('mysql'))
+        combined = ddl_m1 + '\n' + ddl_m2 + '\n' + ddl_m4
 
         self.assertIn('ENGINE=InnoDB', ddl_m1)
         self.assertIn('utf8mb4', ddl_m1)
         self.assertIn('setting_key VARCHAR(120) PRIMARY KEY', ddl_m1)
         self.assertIn('AUTO_INCREMENT PRIMARY KEY', ddl_m2)
         self.assertIn('ENGINE=InnoDB', ddl_m2)
+        self.assertIn('rgpd_informed_at', ddl_m4)
         # MySQL 8 rechaza DEFAULT en columnas TEXT
         self.assertNotIn('TEXT NOT NULL DEFAULT', combined)
 
@@ -669,6 +684,85 @@ class BackendMvcTestCase(unittest.TestCase):
         ):
             r = self.client.post('/api/exams', json=bad_exam, headers=self._headers())
             self.assertEqual(r.status_code, 400, f'Examen inválido debe rechazarse: {bad_exam}')
+
+    def test_rgpd_legal_cookies_retention_and_hardening(self):
+        # /api/legal accesible antes de iniciar sesión (para mostrar aviso legal/cookies en login)
+        anon = self.app.test_client()
+        legal_res = anon.get('/api/legal')
+        self.assertEqual(legal_res.status_code, 200)
+        legal_json = legal_res.get_json()
+        self.assertFalse(legal_json['thirdPartyCookies'])
+        self.assertTrue(any(c['name'] == 'pda_session' for c in legal_json['cookies']))
+
+        # Cabeceras anti-indexación, políticas cross-domain y bloqueo de archivos sensibles
+        self.assertEqual(legal_res.headers.get('X-Robots-Tag'), 'noindex, nofollow, noarchive')
+        self.assertEqual(legal_res.headers.get('X-Permitted-Cross-Domain-Policies'), 'none')
+        for hidden_path in ('/app.py', '/backend/config.py', '/assets/app.js.map', '/schema.sql', '/.env', '/.git/config'):
+            with anon.get(hidden_path) as resp:
+                self.assertEqual(resp.status_code, 403, f'{hidden_path} debe devolver 403')
+
+        # Admin actualiza configuración legal en settings
+        upd_legal = self.client.put('/api/legal', json={
+            'entityName': 'Autoescuela Prueba S.L.',
+            'nif': 'B12345678',
+            'address': 'Calle Mayor 1, Madrid',
+            'email': 'privacidad@autoescuela.es',
+            'dpoContact': 'dpo@autoescuela.es',
+            'retentionMonths': 12,
+        }, headers=self._headers())
+        self.assertEqual(upd_legal.status_code, 200)
+        self.assertEqual(anon.get('/api/legal').get_json()['legal']['entityName'], 'Autoescuela Prueba S.L.')
+
+        # Alta de alumno con confirmación RGPD y portabilidad
+        stu_res = self.client.post('/api/students', json={
+            'name': 'Navarro, Lucía',
+            'phone': '622334455',
+            'rgpdInformed': True,
+        }, headers=self._headers())
+        self.assertEqual(stu_res.status_code, 201)
+        stu = stu_res.get_json()['student']
+        self.assertTrue(stu['rgpdInformedAt'])
+
+        exp_json = self.client.get(f"/api/students/{stu['id']}/export").get_json()
+        self.assertIn('RGPD', exp_json['rgpdNotice'])
+
+        # Retención RGPD: insertar alumno antiguo vencido y comprobar que purge-expired lo elimina manteniendo al reciente
+        old_res = self.client.post('/api/students', json={
+            'name': 'Antiguo, Expediente',
+            'createdAt': '2020-01-01T10:00:00.000Z',
+            'updatedAt': '2020-01-01T10:00:00.000Z',
+        }, headers=self._headers())
+        self.assertEqual(old_res.status_code, 201)
+        old_id = old_res.get_json()['student']['id']
+
+        summary = self.client.get('/api/rgpd/retention').get_json()
+        self.assertEqual(summary['expiredStudentsCount'], 1)
+        self.assertEqual(summary['totalStudentsCount'], 2)
+
+        purged = self.client.post('/api/rgpd/purge-expired', json={}, headers=self._headers()).get_json()
+        self.assertEqual(purged['purgedStudents'], 1)
+        self.assertEqual(self.client.get(f'/api/students/{old_id}').status_code, 404)
+        self.assertEqual(self.client.get(f"/api/students/{stu['id']}").status_code, 200)
+
+        # Cookie de sesión usa nombre personalizado pda_session (o __Host-pda_session si COOKIE_SECURE=True) + SameSite=Strict
+        login_res = anon.post('/api/auth/login', json={'username': 'admin', 'password': 'ClaveMaestra!2026'})
+        self.assertEqual(login_res.status_code, 200)
+        set_cookie = login_res.headers.get('Set-Cookie', '')
+        self.assertIn('pda_session=', set_cookie)
+        self.assertIn('HttpOnly', set_cookie)
+        self.assertIn('SameSite=Strict', set_cookie)
+
+        sec_db = str(self.root_tmp / 'secure_cookie.db')
+        sec_app = create_app({
+            'TESTING': True,
+            'DB_PATH': sec_db,
+            'DIST_DIR': str(self.dist_dir),
+            'SESSION_COOKIE_SECURE': True,
+        })
+        try:
+            self.assertEqual(sec_app.config['SESSION_COOKIE_NAME'], '__Host-pda_session')
+        finally:
+            dispose_engine(sec_db)
 
 
 if __name__ == '__main__':

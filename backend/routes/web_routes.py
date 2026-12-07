@@ -3,13 +3,20 @@ from pathlib import Path
 from flask import Blueprint, current_app, jsonify, send_from_directory
 from sqlalchemy import text
 
-from backend.database import get_connection, get_dialect_name
+from backend.database import get_connection
 
 web_bp = Blueprint('web', __name__)
 
 FILE_EXTENSIONS = {
     '.js', '.mjs', '.css', '.png', '.jpg', '.jpeg', '.gif', '.svg',
-    '.ico', '.webp', '.json', '.webmanifest', '.map', '.txt', '.woff', '.woff2',
+    '.ico', '.webp', '.json', '.webmanifest', '.txt', '.woff', '.woff2',
+}
+
+_FORBIDDEN_EXTENSIONS = {
+    '.map', '.py', '.pyc', '.pyo', '.sql', '.db', '.sqlite', '.sqlite3',
+    '.env', '.bak', '.old', '.orig', '.tmp', '.log', '.yml', '.yaml',
+    '.toml', '.ini', '.cfg', '.conf', '.bat', '.sh', '.ps1', '.md',
+    '.pem', '.key', '.crt', '.p12', '.pfx',
 }
 
 
@@ -34,6 +41,8 @@ def _is_unsafe_static_path(raw_path: str) -> bool:
         stem = part.split('.', 1)[0].strip().upper()
         if stem in _WINDOWS_DEVICE_NAMES:
             return True
+    if Path(normalized).suffix.lower() in _FORBIDDEN_EXTENSIONS:
+        return True
     return False
 
 
@@ -54,14 +63,10 @@ def health():
     try:
         with get_connection(db_target) as conn:
             conn.execute(text('SELECT 1')).fetchone()
-        return jsonify({
-            'status': 'ok',
-            'database': 'ok',
-            'dialect': get_dialect_name(db_target),
-        }), 200
+        return jsonify({'status': 'ok'}), 200
     except Exception:
         current_app.logger.exception('Healthcheck database error')
-        return jsonify({'status': 'error', 'database': 'unavailable'}), 500
+        return jsonify({'status': 'error'}), 500
 
 
 @web_bp.route('/', methods=['GET'])

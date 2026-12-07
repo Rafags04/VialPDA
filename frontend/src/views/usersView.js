@@ -196,6 +196,56 @@ export function usersView(model) {
             }).join('')}
           </div>
         </section>
+
+        <section class="form-section">
+          <div class="section-bar">PROTECCIÓN DE DATOS (RGPD) Y AVISO LEGAL</div>
+          <form data-form="save-legal-config">
+            <div class="meta-grid">
+              <div class="meta-cell">
+                <label class="cell-label">TITULAR / RAZÓN SOCIAL *</label>
+                <input type="text" class="bare-input" data-legal-field="entityName" value="${esc(state.legalDraft?.entityName || '')}" maxlength="160" required autocomplete="off" />
+              </div>
+              <div class="meta-cell">
+                <label class="cell-label">NIF / CIF</label>
+                <input type="text" class="bare-input" data-legal-field="nif" value="${esc(state.legalDraft?.nif || '')}" maxlength="32" autocomplete="off" />
+              </div>
+              <div class="meta-cell">
+                <label class="cell-label">EMAIL DE CONTACTO RGPD</label>
+                <input type="email" class="bare-input" data-legal-field="email" data-input-kind="email" value="${esc(state.legalDraft?.email || '')}" maxlength="120" inputmode="email" placeholder="privacidad@autoescuela.es" autocomplete="off" />
+              </div>
+              <div class="meta-cell meta-cell-span2">
+                <label class="cell-label">DOMICILIO SOCIAL</label>
+                <input type="text" class="bare-input" data-legal-field="address" value="${esc(state.legalDraft?.address || '')}" maxlength="240" autocomplete="off" />
+              </div>
+              <div class="meta-cell">
+                <label class="cell-label">PLAZO CONSERVACIÓN (MESES, 1–120) *</label>
+                <input type="number" min="1" max="120" class="bare-input mono" data-legal-field="retentionMonths" value="${esc(state.legalDraft?.retentionMonths ?? 24)}" required />
+              </div>
+              <div class="meta-cell meta-cell-full">
+                <label class="cell-label">DELEGADO / CONTACTO DE PROTECCIÓN DE DATOS (OPCIONAL)</label>
+                <input type="text" class="bare-input" data-legal-field="dpoContact" value="${esc(state.legalDraft?.dpoContact || '')}" maxlength="160" placeholder="Opcional (nombre o correo del DPD)" autocomplete="off" />
+              </div>
+            </div>
+            <div class="form-action-bar">
+              <button type="submit" class="t-btn t-btn-primary">Guardar configuración RGPD</button>
+            </div>
+          </form>
+          ${state.retentionSummary ? `
+            <div class="rgpd-retention-bar">
+              <div>
+                <strong>Control de conservación (Art. 5.1.e RGPD):</strong>
+                ${state.retentionSummary.expiredStudentsCount > 0
+                  ? `${state.retentionSummary.expiredStudentsCount} expediente(s) sin actividad desde antes del ${formatDateEs(state.retentionSummary.cutoffDate)} superan los ${state.retentionSummary.retentionMonths} meses.`
+                  : `Todos los expedientes (${state.retentionSummary.totalStudentsCount}) están dentro del plazo de conservación de ${state.retentionSummary.retentionMonths} mes(es) (corte: ${formatDateEs(state.retentionSummary.cutoffDate)}).`}
+              </div>
+              ${state.retentionSummary.expiredStudentsCount > 0 ? `
+                <button type="button" class="t-btn t-btn-warn" data-action="purge-expired-students">
+                  Purgar ${state.retentionSummary.expiredStudentsCount} expediente(s) vencido(s)
+                </button>
+              ` : ''}
+            </div>
+          ` : ''}
+        </section>
       ` : ''}
     </main>
   `;

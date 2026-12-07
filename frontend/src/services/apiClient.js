@@ -186,5 +186,21 @@ export const apiClient = {
 
   importBackup(payload) {
     return request('/api/backup/import', { method: 'POST', body: payload });
+  },
+
+  getLegalInfo() {
+    return request('/api/legal', { skipAuthHandler: true });
+  },
+
+  updateLegalConfig(payload) {
+    return request('/api/legal', { method: 'PUT', body: payload });
+  },
+
+  getRetentionSummary() {
+    return request('/api/rgpd/retention');
+  },
+
+  purgeExpiredStudents() {
+    return request('/api/rgpd/purge-expired', { method: 'POST', body: {} });
   }
 };

@@ -12,4 +12,9 @@ venv/
 .secret_key
 *.key
 *.pem
+*.log
+*.bak
+*.map
+*.sqlite
+*.sqlite3
 .DS_Store

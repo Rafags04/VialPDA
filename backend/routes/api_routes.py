@@ -11,6 +11,12 @@ from backend.controllers.auth_controller import (
 )
 from backend.controllers.backup_controller import export_all_action, import_backup_action
 from backend.controllers.catalog_controller import get_catalog_action
+from backend.controllers.legal_controller import (
+    get_legal_info_action,
+    get_retention_summary_action,
+    purge_expired_action,
+    update_legal_config_action,
+)
 from backend.controllers.exam_controller import (
     create_exam_action,
     delete_exam_action,
@@ -68,6 +74,9 @@ def enforce_auth_and_csrf():
     user = get_authenticated_user(db_path)
     g.current_user = user
 
+    if request.path == '/api/legal' and request.method == 'GET':
+        return None
+
     if request.path in PUBLIC_AUTH_PATHS:
         # Si ya hay sesión activa, incluso en logout exigimos CSRF válido
         if request.path == '/api/auth/logout' and user is not None:
@@ -91,12 +100,18 @@ def enforce_auth_and_csrf():
                 'code': 'CSRF_INVALID',
             }), 403
 
-    if request.path == '/api/users' or request.path.startswith('/api/users/'):
-        if user.get('role') != 'admin':
-            return jsonify({
-                'error': 'Acceso restringido a administradores.',
-                'code': 'ADMIN_REQUIRED',
-            }), 403
+    is_admin_only = (
+        request.path == '/api/users'
+        or request.path.startswith('/api/users/')
+        or request.path.startswith('/api/backup/')
+        or request.path.startswith('/api/rgpd/')
+        or (request.path == '/api/legal' and request.method != 'GET')
+    )
+    if is_admin_only and user.get('role') != 'admin':
+        return jsonify({
+            'error': 'Acceso restringido a administradores.',
+            'code': 'ADMIN_REQUIRED',
+        }), 403
 
     return None
 
@@ -260,4 +275,28 @@ def route_backup_import():
     if raw is None:
         return jsonify({'error': 'Archivo JSON no válido.', 'code': 'BAD_IMPORT_FILE'}), 400
     body, status = import_backup_action(raw)
+    return jsonify(body), status
+
+
+@api_bp.route('/legal', methods=['GET'])
+def route_get_legal():
+    body, status = get_legal_info_action()
+    return jsonify(body), status
+
+
+@api_bp.route('/legal', methods=['PUT'])
+def route_update_legal():
+    body, status = update_legal_config_action(_json_body())
+    return jsonify(body), status
+
+
+@api_bp.route('/rgpd/retention', methods=['GET'])
+def route_get_retention():
+    body, status = get_retention_summary_action()
+    return jsonify(body), status
+
+
+@api_bp.route('/rgpd/purge-expired', methods=['POST'])
+def route_purge_expired():
+    body, status = purge_expired_action()
     return jsonify(body), status
