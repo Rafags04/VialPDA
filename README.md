@@ -76,7 +76,7 @@ pip install -r requirements.txt
 python app.py
 ```
 
-Después abre **`http://localhost:8080`** en tu navegador (o `http://<IP-de-tu-PC>:8080` desde el móvil en tu misma red Wi-Fi).
+Después abre **`http://localhost:8090`** en tu navegador (o `http://<IP-de-tu-PC>:8090` desde el móvil en tu misma red Wi-Fi).
 
 > *(Opcional)* Si quieres usar tu propio servidor **MySQL** o personalizar opciones, copia [`.env.example`](.env.example) como `.env` y rellena tus datos; si no creas `.env`, la aplicación funciona igualmente en local sin configuración extra.
 
@@ -91,7 +91,7 @@ Después abre **`http://localhost:8080`** en tu navegador (o `http://<IP-de-tu-P
 docker compose up -d --build
 ```
 
-3. Abre **`http://localhost:8080`** en tu navegador o tablet.
+3. Abre **`http://localhost:8090`** en tu navegador o tablet.
 
 ---
 

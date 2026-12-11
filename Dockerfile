@@ -18,7 +18,7 @@ WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=8080 \
+    PORT=8090 \
     DB_PATH=/app/data/simulador.db
 
 COPY requirements.txt .
@@ -33,9 +33,9 @@ COPY app.py .
 
 VOLUME ["/app/data"]
 USER appuser
-EXPOSE 8080
+EXPOSE 8090
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')" || exit 1
+  CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"8090\")}/health')" || exit 1
 
-CMD ["gunicorn", "--workers", "2", "--threads", "2", "--bind", "0.0.0.0:8080", "app:app"]
+CMD ["sh", "-c", "gunicorn --workers 2 --threads 2 --bind 0.0.0.0:${PORT:-8090} app:app"]

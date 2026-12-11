@@ -53,10 +53,11 @@ services:
       db:
         condition: service_healthy
     ports:
-      - "8080:8080"
+      - "${PORT:-8090}:${PORT:-8090}"
     volumes:
       - ./data:/app/data
     environment:
+      - PORT=${PORT:-8090}
       - DATA_DIR=/app/data
       - DB_PATH=/app/data/simulador.db
       - DATABASE_URL=${DATABASE_URL:-mysql+pymysql://${MYSQL_USER:-simulador}:${MYSQL_PASSWORD:?Define MYSQL_PASSWORD en .env}@db:3306/${MYSQL_DATABASE:-simulador_pda}?charset=utf8mb4}
