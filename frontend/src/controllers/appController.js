@@ -7,8 +7,8 @@ import {
   validateSimulationForPdf
 } from '../models/validation.js';
 import { apiClient, setUnauthorizedHandler } from '../services/apiClient.js';
-import { initServiceWorker } from '../services/deviceService.js';
-import { downloadJson, exportSimulationCsv, safeFileSlug } from '../services/exportService.js';
+import { applyThemeToDocument, initServiceWorker } from '../services/deviceService.js';
+import { downloadJson, exportSimulationCsv, openWhatsAppSummary, safeFileSlug } from '../services/exportService.js';
 import { passwordChecklistHtml } from '../views/authView.js';
 
 export class AppController {
@@ -19,6 +19,7 @@ export class AppController {
   }
 
   async init() {
+    applyThemeToDocument(this.model.state.theme);
     setUnauthorizedHandler((errData) => {
       this.model.handleSessionExpired(errData?.error || 'Tu sesión ha caducado o fue revocada.');
       this.renderAndSync({ scrollTop: true });
@@ -126,6 +127,13 @@ export class AppController {
       const saved = await this.model.saveLegalConfig();
       if (saved) this.view.showToast(this.model, 'Configuración RGPD y legal guardada');
       this.renderAndSync();
+      return;
+    }
+
+    if (kind === 'save-presets') {
+      const saved = await this.model.savePresetsFromDraft();
+      if (saved) this.view.showToast(this.model, 'Atajos de vehículos y zonas guardados');
+      this.renderAndSync();
     }
   }
 
@@ -209,6 +217,13 @@ export class AppController {
 
     if (action === 'dismiss-cookie-notice') {
       this.model.dismissCookieNoticeState();
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'toggle-theme') {
+      const next = this.model.toggleTheme();
+      this.view.showToast(this.model, next === 'dark' ? 'Modo oscuro activado' : 'Modo claro activado');
       this.renderAndSync();
       return;
     }
@@ -463,6 +478,16 @@ export class AppController {
       return;
     }
 
+    if (action === 'whatsapp-exam') {
+      const sim = await this.model.resolveExamById(target.dataset.id);
+      if (sim) {
+        const student = (state.selectedStudent?.id === sim.studentId ? state.selectedStudent : null)
+          || state.students.find((s) => s.id === sim.studentId);
+        openWhatsAppSummary(sim, student?.phone || '', state.catalogById);
+      }
+      return;
+    }
+
     if (action === 'json-exam') {
       const sim = await this.model.resolveExamById(target.dataset.id);
       if (sim) {
@@ -512,6 +537,35 @@ export class AppController {
 
     if (action === 'toggle-timers') {
       state.showTimersDrawer = !state.showTimersDrawer;
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'toggle-frequent-faults') {
+      state.showFrequentFaults = !state.showFrequentFaults;
+      this.view.updateSheetFaultPartials(this.model);
+      return;
+    }
+
+    if (action === 'undo-last-fault') {
+      const undone = await this.model.undoLastAddedFault();
+      if (undone) {
+        this.view.showToast(this.model, `Deshecha ${undone.code || ''} [${undone.tipo}]`);
+        this.view.updateSheetFaultPartials(this.model);
+      }
+      return;
+    }
+
+    if (action === 'pick-zone' && state.current) {
+      state.current.zone = String(target.dataset.value || '');
+      await this.model.persistCurrentExam({ immediate: true });
+      this.renderAndSync();
+      return;
+    }
+
+    if (action === 'pick-vehicle' && state.current) {
+      state.current.vehicle = String(target.dataset.value || '');
+      await this.model.persistCurrentExam({ immediate: true });
       this.renderAndSync();
       return;
     }
@@ -684,6 +738,10 @@ export class AppController {
 
       if (target.dataset.legalField) {
         this.model.state.legalDraft[target.dataset.legalField] = target.value;
+      }
+
+      if (target.dataset.presetsField) {
+        this.model.state.presetsDraft[target.dataset.presetsField] = target.value;
       }
 
       if (target.dataset.studentField) {

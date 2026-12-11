@@ -25,6 +25,7 @@ export function actaView(model) {
           ${canNativeShareFiles ? `<button type="button" class="t-btn" data-action="share-pdf-exam" data-id="${esc(sim.id)}" ${isBusy ? 'disabled' : ''}>Compartir PDF</button>` : ''}
           <button type="button" class="t-btn" data-action="csv-exam" data-id="${esc(sim.id)}">Exportar CSV</button>
           <button type="button" class="t-btn" data-action="json-exam" data-id="${esc(sim.id)}">Exportar JSON</button>
+          <button type="button" class="t-btn t-btn-wa" data-action="whatsapp-exam" data-id="${esc(sim.id)}">WhatsApp</button>
           <button type="button" class="t-btn" data-action="print">Imprimir</button>
         </div>
       </div>

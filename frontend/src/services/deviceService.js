@@ -1,7 +1,34 @@
 const WAKE_LOCK_STORAGE_KEY = 'simulador_pda_wake_lock';
 const COOKIE_NOTICE_STORAGE_KEY = 'simulador_pda_cookie_notice_v1';
+const THEME_STORAGE_KEY = 'simulador_pda_theme';
 
 let wakeLockSentinel = null;
+
+export function getStoredTheme() {
+  try {
+    return window.localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+export function setStoredTheme(theme) {
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme === 'dark' ? 'dark' : 'light');
+  } catch {
+    // Modo privado o almacenamiento deshabilitado
+  }
+}
+
+export function applyThemeToDocument(theme) {
+  if (typeof document === 'undefined') return;
+  const resolved = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = resolved;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) {
+    meta.setAttribute('content', resolved === 'dark' ? '#0d1420' : '#172b4d');
+  }
+}
 
 export function isCookieNoticeDismissed() {
   try {

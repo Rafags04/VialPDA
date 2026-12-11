@@ -202,5 +202,13 @@ export const apiClient = {
 
   purgeExpiredStudents() {
     return request('/api/rgpd/purge-expired', { method: 'POST', body: {} });
+  },
+
+  getPresets() {
+    return request('/api/presets');
+  },
+
+  updatePresets(payload) {
+    return request('/api/presets', { method: 'PUT', body: payload });
   }
 };

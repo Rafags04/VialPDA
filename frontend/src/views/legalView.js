@@ -24,6 +24,14 @@ const DEFAULT_COOKIES = [
     purpose: 'Recordar que se ha leído el aviso informativo de cookies técnicas.',
     duration: 'Persistente en el dispositivo',
     exempt: true
+  },
+  {
+    name: 'simulador_pda_theme',
+    kind: 'Almacenamiento local (localStorage)',
+    owner: 'Propia',
+    purpose: 'Recordar la preferencia de modo claro u oscuro para conducción nocturna.',
+    duration: 'Persistente en el dispositivo',
+    exempt: true
   }
 ];
 

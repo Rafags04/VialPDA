@@ -1,8 +1,90 @@
+import { computeStudentAnalytics } from '../models/analytics.js';
 import { evaluateSimulation } from '../models/rules.js';
 import { formatDateEs } from '../models/validation.js';
-import { effectiveElapsed, esc, formatPlainClock } from './helpers.js';
+import { effectiveElapsed, esc, formatPlainClock, severityBox } from './helpers.js';
 
 const canNativeShareFiles = typeof navigator !== 'undefined' && typeof navigator.canShare === 'function';
+
+function shortDateLabel(isoDate) {
+  const parts = String(isoDate || '').split('-');
+  if (parts.length !== 3) return '—';
+  return `${parts[2]}/${parts[1]}`;
+}
+
+function studentAnalyticsSectionHtml(exams, catalogById) {
+  const analytics = computeStudentAnalytics(exams, catalogById);
+  if (!analytics.totalExams) return '';
+
+  const maxTrendTotal = Math.max(5, ...analytics.trend.map((t) => t.total));
+
+  return `
+    <section class="form-section">
+      <div class="section-bar">
+        <span>EVOLUCIÓN Y PUNTOS DÉBILES</span>
+        ${analytics.readiness ? `<span class="readiness-pill is-${esc(analytics.readiness.level)}">${esc(analytics.readiness.label)}</span>` : ''}
+      </div>
+
+      <div class="analytics-card">
+        <div class="analytics-kpis">
+          <div class="analytics-kpi">
+            <span class="cell-label">RACHA APTO</span>
+            <strong class="mono">${analytics.aptoStreak}</strong>
+          </div>
+          <div class="analytics-kpi">
+            <span class="cell-label">% APTOS</span>
+            <strong class="mono">${analytics.aptoRate}%</strong>
+          </div>
+          <div class="analytics-kpi">
+            <span class="cell-label">MEDIA LEVES</span>
+            <strong class="mono">${analytics.avgLeves}</strong>
+          </div>
+        </div>
+        ${analytics.readiness ? `<p class="analytics-hint">${esc(analytics.readiness.detail)}</p>` : ''}
+
+        <div class="analytics-split">
+          <div class="analytics-pane">
+            <span class="cell-label">ÚLTIMOS SIMULACROS (${analytics.trend.length})</span>
+            <div class="trend-chart" role="img" aria-label="Evolución de últimos simulacros">
+              ${analytics.trend.map((t) => {
+                const heightPct = t.total > 0 ? Math.max(18, Math.round((t.total / maxTrendTotal) * 100)) : 12;
+                return `
+                  <div class="trend-col" title="${formatDateEs(t.date)} · ${t.result} (${t.L}L ${t.D}D ${t.E}E)">
+                    <span class="trend-count mono">${t.total}</span>
+                    <div class="trend-bar-track">
+                      <div class="trend-bar ${t.noApto ? 'is-noapto' : 'is-apto'}" style="height:${heightPct}%"></div>
+                    </div>
+                    <span class="trend-date mono">${esc(shortDateLabel(t.date))}</span>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <div class="analytics-pane">
+            <span class="cell-label">FALTAS MÁS REPETIDAS</span>
+            ${analytics.topFaults.length ? `
+              <div class="top-faults-list">
+                ${analytics.topFaults.map((tf) => `
+                  <div class="top-fault-item">
+                    <div class="top-fault-head">
+                      <span class="top-fault-code mono">${esc(tf.code)}</span>
+                      ${severityBox(tf.tipo)}
+                      <span class="top-fault-name">${esc(tf.falta)}</span>
+                      <strong class="top-fault-count mono">×${tf.count}</strong>
+                    </div>
+                    <div class="top-fault-track">
+                      <div class="top-fault-bar sev-bar-${esc(tf.tipo)}" style="width:${tf.pct}%"></div>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : '<p class="text-muted analytics-empty-faults">Sin faltas acumuladas en sus simulacros.</p>'}
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+}
 
 function studentExamRowHtml(sim, examNumber, busyExamId) {
   const res = evaluateSimulation(sim.faults || []);
@@ -45,6 +127,7 @@ function studentExamRowHtml(sim, examNumber, busyExamId) {
           ` : ''}
           <button type="button" class="t-btn" data-action="open-acta" data-id="${esc(sim.id)}">Ver acta / Imprimir</button>
           <button type="button" class="t-btn" data-action="csv-exam" data-id="${esc(sim.id)}">CSV</button>
+          <button type="button" class="t-btn t-btn-wa" data-action="whatsapp-exam" data-id="${esc(sim.id)}">WhatsApp</button>
         </div>
 
         <div class="manage-group">
@@ -134,6 +217,8 @@ export function studentDetailView(model) {
           </div>
         ` : ''}
       </section>
+
+      ${studentAnalyticsSectionHtml(exams, state.catalogById)}
 
       <section class="form-section">
         <div class="section-bar">

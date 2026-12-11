@@ -130,13 +130,26 @@ function timersDrawerHtml(model) {
 function sheetExamMetaHtml(model) {
   const sim = model.state.current;
   const openMeta = model.state.showHeaderMeta;
+  const presets = model.state.presets || {};
+  const zones = Array.isArray(presets.zones) ? presets.zones : [];
+  const vehicles = Array.isArray(presets.vehicles) ? presets.vehicles : [];
 
   return `
     <section class="form-section">
       <div class="exam-meta-strip">
         <div class="exam-zone-cell">
           <label class="cell-label" for="sheet-zone-input">ZONA / RECORRIDO</label>
-          <input id="sheet-zone-input" type="text" class="bare-input" data-field="zone" value="${esc(sim.zone)}" placeholder="Ej.: Zona 2 / Centro exámenes" autocomplete="off" />
+          <input id="sheet-zone-input" type="text" class="bare-input" list="preset-zones-list" data-field="zone" value="${esc(sim.zone)}" placeholder="Ej.: Zona 2 / Centro exámenes" autocomplete="off" />
+          ${zones.length ? `
+            <datalist id="preset-zones-list">
+              ${zones.map((z) => `<option value="${esc(z)}"></option>`).join('')}
+            </datalist>
+            <div class="preset-chips-row">
+              ${zones.slice(0, 6).map((z) => `
+                <button type="button" class="preset-chip ${sim.zone === z ? 'is-active' : ''}" data-action="pick-zone" data-value="${esc(z)}">${esc(z)}</button>
+              `).join('')}
+            </div>
+          ` : ''}
         </div>
         <div class="date-cell">
           <label class="cell-label" for="sheet-date-input">FECHA</label>
@@ -151,7 +164,17 @@ function sheetExamMetaHtml(model) {
         <div class="meta-grid meta-grid-2">
           <div class="meta-cell">
             <label class="cell-label">MATRÍCULA / VEHÍCULO</label>
-            <input type="text" class="bare-input" data-field="vehicle" data-input-kind="vehicle" value="${esc(sim.vehicle)}" placeholder="Ej.: 1234-MNP" maxlength="20" autocomplete="off" />
+            <input type="text" class="bare-input" list="preset-vehicles-list" data-field="vehicle" data-input-kind="vehicle" value="${esc(sim.vehicle)}" placeholder="Ej.: 1234-MNP" maxlength="20" autocomplete="off" />
+            ${vehicles.length ? `
+              <datalist id="preset-vehicles-list">
+                ${vehicles.map((v) => `<option value="${esc(v)}"></option>`).join('')}
+              </datalist>
+              <div class="preset-chips-row">
+                ${vehicles.slice(0, 6).map((v) => `
+                  <button type="button" class="preset-chip mono ${sim.vehicle === v ? 'is-active' : ''}" data-action="pick-vehicle" data-value="${esc(v)}">${esc(v)}</button>
+                `).join('')}
+              </div>
+            ` : ''}
           </div>
           <div class="meta-cell">
             <label class="cell-label">PROFESOR / EVALUADOR</label>
@@ -161,6 +184,61 @@ function sheetExamMetaHtml(model) {
             <label class="cell-label">OBSERVACIONES GENERALES DEL EXAMEN</label>
             <textarea class="bare-textarea" rows="2" data-field="generalNotes" maxlength="4000" placeholder="Valoración general de la prueba...">${esc(sim.generalNotes)}</textarea>
           </div>
+        </div>
+      ` : ''}
+    </section>
+  `;
+}
+
+export function undoFaultBarHtml(model) {
+  const last = model.state.lastAddedFault;
+  const currentId = model.state.current?.id;
+  if (!last || !currentId || last.examId !== currentId) return '';
+
+  return `
+    <div class="undo-bar no-print" role="status" aria-live="polite">
+      <div class="undo-bar-text">
+        <span class="mono">${esc(last.code || '')}</span>
+        ${severityBox(last.tipo)}
+        <span>Anotada: <strong>${esc(last.falta)}</strong></span>
+      </div>
+      <button type="button" class="t-btn t-btn-warn" data-action="undo-last-fault">Deshacer</button>
+    </div>
+  `;
+}
+
+export function frequentFaultsHtml(model) {
+  const state = model.state;
+  const ids = Array.isArray(state.presets?.frequentFaultIds) ? state.presets.frequentFaultIds : [];
+  const items = ids
+    .map((id) => state.catalogById.get(Number(id)))
+    .filter(Boolean);
+  if (!items.length) return '';
+
+  const counts = model.faultCountsByCatalogId();
+  return `
+    <section class="form-section">
+      <div class="section-bar">
+        <span>FALTAS FRECUENTES (1 TOQUE)</span>
+        <button type="button" class="bar-toggle-btn" data-action="toggle-frequent-faults">
+          ${state.showFrequentFaults ? 'Ocultar ▴' : 'Mostrar ▾'}
+        </button>
+      </div>
+      ${state.showFrequentFaults ? `
+        <div class="frequent-grid">
+          ${items.map((item) => {
+            const hits = counts.get(item.id) || 0;
+            return `
+              <button type="button" class="frequent-chip ${hits > 0 ? 'has-hits' : ''}" data-action="quick-add-fault" data-id="${item.id}" title="${esc(item.falta)}">
+                <div class="frequent-chip-top">
+                  <span class="mono">${esc(item.code)}</span>
+                  ${severityBox(item.tipo)}
+                  ${hits > 0 ? `<em class="frequent-hit">${hits}</em>` : ''}
+                </div>
+                <span class="frequent-chip-label">${esc(item.falta)}</span>
+              </button>
+            `;
+          }).join('')}
         </div>
       ` : ''}
     </section>
@@ -404,7 +482,9 @@ export function examSheetView(model) {
     <main class="dgt-sheet">
       ${timersDrawerHtml(model)}
       ${sheetExamMetaHtml(model)}
+      <div id="undo-fault-slot">${undoFaultBarHtml(model)}</div>
       <div id="marked-faults-slot">${markedFaultsInlineHtml(model)}</div>
+      <div id="frequent-faults-slot">${frequentFaultsHtml(model)}</div>
       <div id="block-matrix-slot">${blockMatrixHtml(model)}</div>
       <section class="form-section catalog-section">
         ${filterToolbarHtml(model)}

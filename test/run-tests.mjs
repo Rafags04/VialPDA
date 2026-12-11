@@ -1,8 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { computeStudentAnalytics } from '../frontend/src/models/analytics.js';
 import { countFaults, evaluateSimulation, levelName } from '../frontend/src/models/rules.js';
-import { escapeCsvCell } from '../frontend/src/services/exportService.js';
+import {
+  buildWhatsAppSummaryText,
+  buildWhatsAppUrl,
+  escapeCsvCell,
+  normalizeWhatsAppPhone
+} from '../frontend/src/services/exportService.js';
 import {
   checkPasswordRules,
   extractSimulationsFromImport,
@@ -261,6 +267,69 @@ test('Política robusta de contraseñas y validación de alumno/examen', () => {
   assert(validateExamMeta({ date: '2026-02-30', teacher: 'Luis', vehicle: '1234-MNP' }).includes('fecha'));
   assert(validateExamMeta({ date: '2026-12-07', teacher: 'Luis 1', vehicle: '1234-MNP' }).includes('números'));
   assertEqual(validateExamMeta({ date: '2026-12-07', teacher: 'Luis García', vehicle: '1234-MNP' }), '');
+});
+
+test('Analítica de evolución y puntos débiles del alumno', () => {
+  const byId = new Map(catalog.map((item) => [item.id, item]));
+  const exams = [
+    {
+      id: 'ex3',
+      date: '2026-12-10',
+      status: 'finalized',
+      faults: [{ faultId: 190, tipo: 'L' }]
+    },
+    {
+      id: 'ex1',
+      date: '2026-12-01',
+      status: 'finalized',
+      faults: [{ faultId: 6, tipo: 'E' }, { faultId: 190, tipo: 'L' }, { faultId: 48, tipo: 'L' }]
+    },
+    {
+      id: 'ex2',
+      date: '2026-12-05',
+      status: 'finalized',
+      faults: [{ faultId: 190, tipo: 'L' }, { faultId: 48, tipo: 'L' }]
+    }
+  ];
+
+  const analytics = computeStudentAnalytics(exams, byId);
+  assertEqual(analytics.totalExams, 3);
+  assertEqual(analytics.aptoCount, 2);
+  assertEqual(analytics.noAptoCount, 1);
+  assertEqual(analytics.aptoStreak, 2);
+  assertEqual(analytics.readiness.level, 'ready');
+  assertEqual(analytics.trend.map((t) => t.id).join(','), 'ex1,ex2,ex3');
+  assertEqual(analytics.topFaults[0].faultId, 190);
+  assertEqual(analytics.topFaults[0].count, 3);
+  assertEqual(analytics.topFaults[0].pct, 100);
+  assertEqual(analytics.topFaults[1].faultId, 48);
+  assertEqual(analytics.topFaults[1].count, 2);
+});
+
+test('Generación de resumen y enlace de WhatsApp', () => {
+  const byId = new Map(catalog.map((item) => [item.id, item]));
+  assertEqual(normalizeWhatsAppPhone('612 34 56 78'), '34612345678');
+  assertEqual(normalizeWhatsAppPhone('+33 612345678'), '33612345678');
+  assertEqual(normalizeWhatsAppPhone('123'), '');
+
+  const summary = buildWhatsAppSummaryText({
+    studentName: 'Lucía Navarro',
+    date: '2026-12-11',
+    zone: 'Zona Norte',
+    faults: [{ faultId: 190, tipo: 'L', note: 'Cuesta' }],
+    timers: { exam: { elapsedMs: 600000, running: false } },
+    generalNotes: 'Buen control general'
+  }, byId);
+
+  assert(summary.includes('VialPDA'));
+  assert(summary.includes('Lucía Navarro'));
+  assert(summary.includes('*APTO*'));
+  assert(summary.includes('Calado del motor'));
+
+  const urlWithPhone = buildWhatsAppUrl('612345678', summary);
+  assert(urlWithPhone.startsWith('https://wa.me/34612345678?text='));
+  const urlWithoutPhone = buildWhatsAppUrl('', summary);
+  assert(urlWithoutPhone.startsWith('https://wa.me/?text='));
 });
 
 console.log(`\nResultado: ${passed} tests correctos, ${failed} fallidos.\n`);

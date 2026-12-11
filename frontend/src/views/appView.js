@@ -5,8 +5,10 @@ import {
   blockMatrixHtml,
   catalogTableInnerHtml,
   examSheetView,
+  frequentFaultsHtml,
   markedFaultsInlineHtml,
-  timerButtonsHtml
+  timerButtonsHtml,
+  undoFaultBarHtml
 } from './examSheetView.js';
 import { headerView } from './headerView.js';
 import { alertBannerHtml, effectiveElapsed, esc, formatClock, toastHtml } from './helpers.js';
@@ -99,8 +101,12 @@ export class AppView {
 
   updateSheetFaultPartials(model) {
     this.updateScoreStrip(model);
+    const undoSlot = this.root.querySelector('#undo-fault-slot');
+    if (undoSlot) undoSlot.innerHTML = undoFaultBarHtml(model);
     const markedSlot = this.root.querySelector('#marked-faults-slot');
     if (markedSlot) markedSlot.innerHTML = markedFaultsInlineHtml(model);
+    const freqSlot = this.root.querySelector('#frequent-faults-slot');
+    if (freqSlot) freqSlot.innerHTML = frequentFaultsHtml(model);
     const matrixSlot = this.root.querySelector('#block-matrix-slot');
     if (matrixSlot) matrixSlot.innerHTML = blockMatrixHtml(model);
     const tableContainer = this.root.querySelector('#catalog-table-container');

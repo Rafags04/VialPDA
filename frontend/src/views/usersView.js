@@ -198,6 +198,25 @@ export function usersView(model) {
         </section>
 
         <section class="form-section">
+          <div class="section-bar">VEHÍCULOS Y ZONAS HABITUALES (ATAJOS EN EXAMEN)</div>
+          <form data-form="save-presets">
+            <div class="meta-grid meta-grid-2">
+              <div class="meta-cell">
+                <label class="cell-label">MATRÍCULAS / VEHÍCULOS (UNO POR LÍNEA)</label>
+                <textarea class="bare-textarea mono" rows="3" data-presets-field="vehiclesText" maxlength="1000" placeholder="1234-MNP&#10;5678-KLM">${esc(state.presetsDraft?.vehiclesText || '')}</textarea>
+              </div>
+              <div class="meta-cell">
+                <label class="cell-label">ZONAS / RECORRIDOS HABITUALES (UNO POR LÍNEA)</label>
+                <textarea class="bare-textarea" rows="3" data-presets-field="zonesText" maxlength="2000" placeholder="Centro exámenes&#10;Zona Norte / Glorietas">${esc(state.presetsDraft?.zonesText || '')}</textarea>
+              </div>
+            </div>
+            <div class="form-action-bar">
+              <button type="submit" class="t-btn t-btn-primary">Guardar atajos de examen</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="form-section">
           <div class="section-bar">PROTECCIÓN DE DATOS (RGPD) Y AVISO LEGAL</div>
           <form data-form="save-legal-config">
             <div class="meta-grid">

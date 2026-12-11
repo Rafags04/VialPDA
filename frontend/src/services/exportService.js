@@ -80,3 +80,75 @@ export function exportSimulationCsv(simulation, catalogById) {
   const filename = `Examen_${safeFileSlug(simulation.studentName)}_${simulation.date || localTodayIso()}.csv`;
   downloadBlob(blob, filename);
 }
+
+export function normalizeWhatsAppPhone(rawPhone) {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 9 && /^[6789]/.test(digits)) {
+    return `34${digits}`;
+  }
+  if (digits.length >= 9 && digits.length <= 15) {
+    return digits;
+  }
+  return '';
+}
+
+export function buildWhatsAppSummaryText(simulation, catalogById = new Map()) {
+  const res = evaluateSimulation(simulation?.faults || []);
+  const dateText = formatDateEs(simulation?.date, '—');
+  const durationMs = effectiveElapsed(simulation?.timers?.exam);
+
+  const lines = [
+    `*VialPDA · Resumen de simulacro*`,
+    `Alumno/a: ${simulation?.studentName || 'Alumno'}`,
+    `Fecha: ${dateText}`,
+  ];
+  if (simulation?.zone) lines.push(`Zona: ${simulation.zone}`);
+  lines.push(`Resultado: *${res.result}*`);
+  lines.push(`Faltas -> Leves: ${res.L} | Deficientes: ${res.D} | Eliminatorias: ${res.E}`);
+  if (durationMs > 0) {
+    lines.push(`Duración: ${formatPlainClock(durationMs)}`);
+  }
+  if (res.reasons.length) {
+    lines.push(`Motivo NO APTO: ${res.reasons.join(', ')}`);
+  }
+
+  const faults = Array.isArray(simulation?.faults) ? simulation.faults : [];
+  if (faults.length) {
+    lines.push('');
+    lines.push('Puntos principales a repasar:');
+    faults.slice(0, 5).forEach((f, idx) => {
+      const cat = f?.faultId != null && catalogById instanceof Map ? catalogById.get(Number(f.faultId)) : null;
+      const data = cat || f?.snapshot || f || {};
+      const tipo = data.tipo || f?.tipo || 'L';
+      const code = cat?.code ? `${cat.code} ` : '';
+      const note = f?.note ? ` (${f.note})` : '';
+      lines.push(`${idx + 1}. [${code}${tipo}] ${data.falta || 'Falta'}${note}`);
+    });
+    if (faults.length > 5) {
+      lines.push(`... y ${faults.length - 5} falta(s) más en el informe PDF.`);
+    }
+  } else {
+    lines.push('');
+    lines.push('Sin faltas registradas durante el simulacro.');
+  }
+
+  if (simulation?.generalNotes) {
+    lines.push('');
+    lines.push(`Notas: ${simulation.generalNotes}`);
+  }
+
+  return lines.join('\n');
+}
+
+export function buildWhatsAppUrl(rawPhone, message) {
+  const cleanPhone = normalizeWhatsAppPhone(rawPhone);
+  const encoded = encodeURIComponent(String(message || ''));
+  return cleanPhone ? `https://wa.me/${cleanPhone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+}
+
+export function openWhatsAppSummary(simulation, studentPhone, catalogById = new Map()) {
+  const message = buildWhatsAppSummaryText(simulation, catalogById);
+  const url = buildWhatsAppUrl(studentPhone, message);
+  window.open(url, '_blank', 'noopener,noreferrer');
+}

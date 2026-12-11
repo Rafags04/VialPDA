@@ -6,9 +6,11 @@ from typing import Dict
 from sqlalchemy import text
 
 from backend.database import get_connection
-from backend.validators import sanitize_free_text, validate_email
+from backend.validators import sanitize_free_text, validate_email, validate_vehicle
 
 LEGAL_SETTING_KEY = 'legal_config'
+PRESETS_SETTING_KEY = 'exam_presets'
+DEFAULT_FREQUENT_FAULT_IDS = [190, 48, 45, 34, 89, 39, 110, 127]
 _DEFAULT_ENTITY_PLACEHOLDER = 'Autoescuela (Configurar titular en Accesos → Protección de Datos)'
 _NIF_RE = re.compile(r'^[A-Za-z0-9 ./-]{2,32}$')
 
@@ -191,4 +193,158 @@ def purge_expired_students(db_path: str, retention_months: int) -> Dict[str, obj
         'purgedStudents': purged,
         'cutoffDate': cutoff_iso[:10],
         'retentionMonths': months,
+    }
+
+
+def _dedupe_text_list(items, normalize_fn, max_items: int = 30):
+    seen = set()
+    out = []
+    for raw in items or []:
+        cleaned = normalize_fn(raw)
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(cleaned)
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def get_saved_presets(db_path: str) -> Dict[str, object]:
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            text('SELECT value_json FROM settings WHERE setting_key = :k'),
+            {'k': PRESETS_SETTING_KEY},
+        ).mappings().fetchone()
+
+    if not row:
+        return {'vehicles': [], 'zones': []}
+
+    try:
+        parsed = json.loads(row['value_json'] or '{}')
+    except (TypeError, ValueError):
+        return {'vehicles': [], 'zones': []}
+
+    if not isinstance(parsed, dict):
+        return {'vehicles': [], 'zones': []}
+
+    vehicles = _dedupe_text_list(
+        parsed.get('vehicles') if isinstance(parsed.get('vehicles'), list) else [],
+        lambda v: sanitize_free_text(v, max_len=20).upper(),
+        max_items=30,
+    )
+    zones = _dedupe_text_list(
+        parsed.get('zones') if isinstance(parsed.get('zones'), list) else [],
+        lambda z: sanitize_free_text(z, max_len=120),
+        max_items=30,
+    )
+    return {'vehicles': vehicles, 'zones': zones}
+
+
+def save_presets(db_path: str, payload: dict) -> Dict[str, object]:
+    if not isinstance(payload, dict):
+        raise ValueError('Datos de atajos inválidos.')
+
+    raw_vehicles = payload.get('vehicles', [])
+    raw_zones = payload.get('zones', [])
+    if not isinstance(raw_vehicles, list) or not isinstance(raw_zones, list):
+        raise ValueError('Las listas de vehículos y zonas deben ser arrays.')
+
+    validated_vehicles = []
+    for item in raw_vehicles[:30]:
+        v = validate_vehicle(item)
+        if v:
+            validated_vehicles.append(v)
+
+    vehicles = _dedupe_text_list(validated_vehicles, lambda x: x, max_items=30)
+    zones = _dedupe_text_list(
+        raw_zones[:30],
+        lambda z: sanitize_free_text(z, max_len=120),
+        max_items=30,
+    )
+
+    serialized = json.dumps({'vehicles': vehicles, 'zones': zones}, ensure_ascii=False)
+    with get_connection(db_path) as conn:
+        existing = conn.execute(
+            text('SELECT setting_key FROM settings WHERE setting_key = :k'),
+            {'k': PRESETS_SETTING_KEY},
+        ).mappings().fetchone()
+        if existing:
+            conn.execute(
+                text('UPDATE settings SET value_json = :v WHERE setting_key = :k'),
+                {'k': PRESETS_SETTING_KEY, 'v': serialized},
+            )
+        else:
+            conn.execute(
+                text('INSERT INTO settings (setting_key, value_json) VALUES (:k, :v)'),
+                {'k': PRESETS_SETTING_KEY, 'v': serialized},
+            )
+
+    return {'vehicles': vehicles, 'zones': zones}
+
+
+def get_effective_presets(db_path: str) -> Dict[str, object]:
+    saved = get_saved_presets(db_path)
+    with get_connection(db_path) as conn:
+        recent_vehicle_rows = conn.execute(
+            text(
+                "SELECT vehicle FROM exams WHERE vehicle <> '' "
+                'ORDER BY updated_at DESC LIMIT 50'
+            )
+        ).mappings().fetchall()
+        recent_zone_rows = conn.execute(
+            text(
+                "SELECT zone FROM exams WHERE zone <> '' "
+                'ORDER BY updated_at DESC LIMIT 50'
+            )
+        ).mappings().fetchall()
+        freq_rows = conn.execute(
+            text(
+                'SELECT catalog_fault_id, COUNT(*) AS cnt '
+                'FROM exam_faults '
+                'WHERE catalog_fault_id IS NOT NULL '
+                'GROUP BY catalog_fault_id '
+                'ORDER BY cnt DESC, catalog_fault_id ASC '
+                'LIMIT 8'
+            )
+        ).mappings().fetchall()
+
+    combined_vehicles = _dedupe_text_list(
+        list(saved['vehicles']) + [r['vehicle'] for r in recent_vehicle_rows],
+        lambda v: sanitize_free_text(v, max_len=20).upper(),
+        max_items=20,
+    )
+    combined_zones = _dedupe_text_list(
+        list(saved['zones']) + [r['zone'] for r in recent_zone_rows],
+        lambda z: sanitize_free_text(z, max_len=120),
+        max_items=20,
+    )
+
+    frequent_ids = []
+    seen_ids = set()
+    for r in freq_rows:
+        try:
+            fid = int(r['catalog_fault_id'])
+        except (TypeError, ValueError):
+            continue
+        if fid > 0 and fid not in seen_ids:
+            seen_ids.add(fid)
+            frequent_ids.append(fid)
+
+    for default_fid in DEFAULT_FREQUENT_FAULT_IDS:
+        if len(frequent_ids) >= 8:
+            break
+        if default_fid not in seen_ids:
+            seen_ids.add(default_fid)
+            frequent_ids.append(default_fid)
+
+    return {
+        'vehicles': combined_vehicles,
+        'zones': combined_zones,
+        'savedVehicles': saved['vehicles'],
+        'savedZones': saved['zones'],
+        'frequentFaultIds': frequent_ids,
     }

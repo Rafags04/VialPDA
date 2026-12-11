@@ -43,6 +43,14 @@ def get_legal_info_action():
             'duration': 'Persistente en el dispositivo',
             'exempt': True,
         },
+        {
+            'name': 'simulador_pda_theme',
+            'kind': 'Almacenamiento local (localStorage)',
+            'owner': 'Propia',
+            'purpose': 'Recordar la preferencia de modo claro u oscuro para conducción nocturna.',
+            'duration': 'Persistente en el dispositivo',
+            'exempt': True,
+        },
     ]
 
     return {

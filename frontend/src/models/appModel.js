@@ -16,13 +16,33 @@ import {
 } from './validation.js';
 import { apiClient, setCsrfToken } from '../services/apiClient.js';
 import {
+  applyThemeToDocument,
   dismissCookieNotice,
+  getStoredTheme,
   getStoredWakeLockPreference,
   isCookieNoticeDismissed,
+  setStoredTheme,
   setStoredWakeLockPreference
 } from '../services/deviceService.js';
 
 const DEFAULT_COUNTDOWN_MINUTES = 25;
+
+export function emptyPresets() {
+  return {
+    vehicles: [],
+    zones: [],
+    savedVehicles: [],
+    savedZones: [],
+    frequentFaultIds: []
+  };
+}
+
+export function presetsToDraft(presets = {}) {
+  return {
+    vehiclesText: (Array.isArray(presets?.savedVehicles) ? presets.savedVehicles : []).join('\n'),
+    zonesText: (Array.isArray(presets?.savedZones) ? presets.savedZones : []).join('\n')
+  };
+}
 
 export function emptyLegalDraft(legal = {}) {
   return {
@@ -160,11 +180,16 @@ export class AppModel {
       busyExamId: null,
       loading: false,
       wakeLockEnabled: getStoredWakeLockPreference(),
+      theme: getStoredTheme(),
       cookieNoticeDismissed: isCookieNoticeDismissed(),
       legalInfo: null,
       legalDraft: emptyLegalDraft(),
       retentionSummary: null,
       legalModalTab: null,
+      presets: emptyPresets(),
+      presetsDraft: presetsToDraft(),
+      showFrequentFaults: true,
+      lastAddedFault: null,
       studentDraft: emptyStudentDraft()
     };
 
@@ -243,7 +268,28 @@ export class AppModel {
       }
     }
 
-    await this.refreshStudents();
+    await Promise.all([
+      this.refreshStudents(),
+      this.refreshPresets()
+    ]);
+  }
+
+  async refreshPresets() {
+    try {
+      const data = await apiClient.getPresets();
+      if (data) {
+        this.state.presets = {
+          vehicles: Array.isArray(data.vehicles) ? data.vehicles : [],
+          zones: Array.isArray(data.zones) ? data.zones : [],
+          savedVehicles: Array.isArray(data.savedVehicles) ? data.savedVehicles : [],
+          savedZones: Array.isArray(data.savedZones) ? data.savedZones : [],
+          frequentFaultIds: Array.isArray(data.frequentFaultIds) ? data.frequentFaultIds : []
+        };
+        this.state.presetsDraft = presetsToDraft(this.state.presets);
+      }
+    } catch {
+      // No bloquear la app si fallan sugerencias
+    }
   }
 
   _clearSensitiveMemory() {
@@ -270,6 +316,9 @@ export class AppModel {
     this.state.passwordDraft = emptyPasswordDraft();
     this.state.retentionSummary = null;
     this.state.legalModalTab = null;
+    this.state.presets = emptyPresets();
+    this.state.presetsDraft = presetsToDraft();
+    this.state.lastAddedFault = null;
   }
 
   async setupAdmin() {
@@ -428,15 +477,20 @@ export class AppModel {
     this.state.editingPasswordUserId = null;
     this.state.adminResetPasswordValue = '';
     if (this.state.currentUser?.role === 'admin') {
-      const [usersRes, legalInfo, retention] = await Promise.all([
+      const [usersRes, legalInfo, retention, presets] = await Promise.all([
         apiClient.listUsers(),
         apiClient.getLegalInfo().catch(() => null),
-        apiClient.getRetentionSummary().catch(() => null)
+        apiClient.getRetentionSummary().catch(() => null),
+        apiClient.getPresets().catch(() => null)
       ]);
       this.state.users = Array.isArray(usersRes?.users) ? usersRes.users : [];
       if (legalInfo) {
         this.state.legalInfo = legalInfo;
         this.state.legalDraft = emptyLegalDraft(legalInfo.legal);
+      }
+      if (presets) {
+        this.state.presets = presets;
+        this.state.presetsDraft = presetsToDraft(presets);
       }
       this.state.retentionSummary = retention;
     } else {
@@ -449,6 +503,30 @@ export class AppModel {
   dismissCookieNoticeState() {
     dismissCookieNotice();
     this.state.cookieNoticeDismissed = true;
+  }
+
+  toggleTheme() {
+    const next = this.state.theme === 'dark' ? 'light' : 'dark';
+    this.state.theme = next;
+    setStoredTheme(next);
+    applyThemeToDocument(next);
+    return next;
+  }
+
+  async savePresetsFromDraft() {
+    const splitLines = (raw) => String(raw || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const saved = await apiClient.updatePresets({
+      vehicles: splitLines(this.state.presetsDraft?.vehiclesText),
+      zones: splitLines(this.state.presetsDraft?.zonesText)
+    });
+    if (saved) {
+      this.state.presets = saved;
+      this.state.presetsDraft = presetsToDraft(saved);
+    }
+    return saved;
   }
 
   async saveLegalConfig() {
@@ -781,6 +859,7 @@ export class AppModel {
     this.state.selectedBlock = 'ALL';
     this.state.showHeaderMeta = false;
     this.state.showMarkedFaults = false;
+    this.state.lastAddedFault = null;
     this.state.openFault = null;
     this.state.screen = 'sheet';
     return student;
@@ -856,7 +935,11 @@ export class AppModel {
 
     this.state.current = ensureSimulationShape(res.exam, this.state.catalogById);
     this.state.currentPersisted = true;
-    await this.refreshStudents();
+    this.state.lastAddedFault = null;
+    await Promise.all([
+      this.refreshStudents(),
+      this.refreshPresets()
+    ]);
 
     const targetStudentId = this.state.current.studentId || this.state.selectedStudent?.id;
     if (targetStudentId) {
@@ -881,11 +964,14 @@ export class AppModel {
           pauseAllTimers(this.state.current.timers);
         }
         await this.persistCurrentExam({ immediate: true });
+        await this.refreshPresets();
         savedMessage = this.state.current.status === 'finalized'
           ? 'Cambios guardados'
           : 'Guardado como examen en curso';
       }
     }
+
+    this.state.lastAddedFault = null;
 
     if (targetStudentId) {
       await this.openStudentDetail(targetStudentId);
@@ -909,6 +995,7 @@ export class AppModel {
       }
     }
     this.state.showMarkedFaults = false;
+    this.state.lastAddedFault = null;
     this.state.openFault = null;
     this.state.screen = 'sheet';
     return exam;
@@ -942,15 +1029,37 @@ export class AppModel {
     if (this.state.selectedStudent) {
       await this.openStudentDetail(this.state.selectedStudent.id);
     }
-    await this.refreshStudents();
+    await Promise.all([
+      this.refreshStudents(),
+      this.refreshPresets()
+    ]);
+  }
+
+  async refreshPresets() {
+    try {
+      const data = await apiClient.getPresets();
+      if (data) {
+        this.state.presets = {
+          vehicles: Array.isArray(data.vehicles) ? data.vehicles : [],
+          zones: Array.isArray(data.zones) ? data.zones : [],
+          savedVehicles: Array.isArray(data.savedVehicles) ? data.savedVehicles : [],
+          savedZones: Array.isArray(data.savedZones) ? data.savedZones : [],
+          frequentFaultIds: Array.isArray(data.frequentFaultIds) ? data.frequentFaultIds : []
+        };
+        this.state.presetsDraft = presetsToDraft(this.state.presets);
+      }
+    } catch {
+      // No bloquear la app si fallan sugerencias
+    }
   }
 
   async addFault(catalogId, { note = '' } = {}) {
     const item = this.state.catalogById.get(Number(catalogId));
     if (!item || !this.state.current) return null;
 
+    const uid = makeId('fault');
     this.state.current.faults.push({
-      uid: makeId('fault'),
+      uid,
       faultId: item.id,
       tipo: item.tipo,
       note,
@@ -959,7 +1068,32 @@ export class AppModel {
     });
     this.state.openFault = null;
     await this.persistCurrentExam({ immediate: true });
+    this.state.lastAddedFault = {
+      examId: this.state.current.id,
+      uid,
+      code: item.code,
+      tipo: item.tipo,
+      falta: item.falta
+    };
     return item;
+  }
+
+  async undoLastAddedFault() {
+    const last = this.state.lastAddedFault;
+    const faults = this.state.current?.faults;
+    if (!last || !faults || this.state.current.id !== last.examId) return null;
+
+    const idx = faults.findIndex((f) => f.uid === last.uid);
+    this.state.lastAddedFault = null;
+    if (idx === -1) return null;
+
+    const removed = faults.splice(idx, 1)[0];
+    await this.persistCurrentExam({ immediate: true });
+    return {
+      code: last.code || removed?.snapshot?.code || '',
+      tipo: last.tipo || removed?.tipo || 'L',
+      falta: last.falta || removed?.snapshot?.falta || 'Falta'
+    };
   }
 
   async decrementFault(catalogId) {
@@ -968,6 +1102,9 @@ export class AppModel {
     for (let i = faults.length - 1; i >= 0; i -= 1) {
       if (faults[i].faultId === faultId) {
         const removed = faults.splice(i, 1)[0];
+        if (this.state.lastAddedFault?.uid === removed?.uid) {
+          this.state.lastAddedFault = null;
+        }
         const item = this.state.catalogById.get(faultId);
         await this.persistCurrentExam({ immediate: true });
         return { item, removed };
@@ -979,7 +1116,10 @@ export class AppModel {
   async removeFaultAt(index) {
     const faults = this.state.current?.faults;
     if (!faults || !Number.isInteger(index) || index < 0 || index >= faults.length) return false;
-    faults.splice(index, 1);
+    const removed = faults.splice(index, 1)[0];
+    if (this.state.lastAddedFault?.uid === removed?.uid) {
+      this.state.lastAddedFault = null;
+    }
     await this.persistCurrentExam({ immediate: true });
     return true;
   }
@@ -987,6 +1127,7 @@ export class AppModel {
   async clearCurrentFaults() {
     if (!this.state.current?.faults?.length) return false;
     this.state.current.faults = [];
+    this.state.lastAddedFault = null;
     await this.persistCurrentExam({ immediate: true });
     return true;
   }

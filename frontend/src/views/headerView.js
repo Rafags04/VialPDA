@@ -1,7 +1,19 @@
 import { effectiveElapsed, esc, formatClock } from './helpers.js';
 
+function themeToggleBtnHtml(theme, compact = false) {
+  const isDark = theme === 'dark';
+  const label = isDark ? 'Claro' : 'Oscuro';
+  const icon = isDark ? '☀' : '☾';
+  return `
+    <button type="button" class="${compact ? 'inst-btn inst-btn-sub theme-toggle-btn' : 'dgt-head-link theme-toggle-btn'}" data-action="toggle-theme" title="Cambiar entre modo claro y modo oscuro nocturno" aria-pressed="${isDark}">
+      <span>${icon}</span>${compact ? `<span class="hide-xs">${label}</span>` : ` <span>${label}</span>`}
+    </button>
+  `;
+}
+
 export function headerView(model) {
   const state = model.state;
+  const theme = state.theme;
 
   if (state.authStatus !== 'authenticated' || state.screen === 'auth') {
     return `
@@ -14,6 +26,7 @@ export function headerView(model) {
               <strong>ACCESO RESTRINGIDO</strong>
             </div>
           </div>
+          ${themeToggleBtnHtml(theme)}
         </div>
       </header>
     `;
@@ -85,6 +98,7 @@ export function headerView(model) {
             <button type="button" class="inst-btn inst-btn-sub ${state.showTimersDrawer || otherTimerActive ? 'is-active' : ''}" data-action="toggle-timers">
               <span class="hide-xs">Relojes</span><span class="show-xs">Rel.</span> ${state.showTimersDrawer ? '▴' : '▾'}
             </button>
+            ${themeToggleBtnHtml(theme, true)}
           </div>
         </div>
       </header>
@@ -148,6 +162,7 @@ export function headerView(model) {
           ${state.showNewStudentForm ? 'Cerrar alta' : '+ Nuevo'}
         </button>
         <div class="dgt-head-actions">
+          ${themeToggleBtnHtml(theme)}
           ${isAdmin ? `
             <button type="button" class="dgt-head-link ${state.showBackupsBar ? 'is-active' : ''}" data-action="toggle-backups">
               Copias ${state.showBackupsBar ? '▴' : '▾'}

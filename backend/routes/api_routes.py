@@ -17,6 +17,7 @@ from backend.controllers.legal_controller import (
     purge_expired_action,
     update_legal_config_action,
 )
+from backend.controllers.presets_controller import get_presets_action, update_presets_action
 from backend.controllers.exam_controller import (
     create_exam_action,
     delete_exam_action,
@@ -106,6 +107,7 @@ def enforce_auth_and_csrf():
         or request.path.startswith('/api/backup/')
         or request.path.startswith('/api/rgpd/')
         or (request.path == '/api/legal' and request.method != 'GET')
+        or (request.path == '/api/presets' and request.method != 'GET')
     )
     if is_admin_only and user.get('role') != 'admin':
         return jsonify({
@@ -299,4 +301,16 @@ def route_get_retention():
 @api_bp.route('/rgpd/purge-expired', methods=['POST'])
 def route_purge_expired():
     body, status = purge_expired_action()
+    return jsonify(body), status
+
+
+@api_bp.route('/presets', methods=['GET'])
+def route_get_presets():
+    body, status = get_presets_action()
+    return jsonify(body), status
+
+
+@api_bp.route('/presets', methods=['PUT'])
+def route_update_presets():
+    body, status = update_presets_action(_json_body())
     return jsonify(body), status

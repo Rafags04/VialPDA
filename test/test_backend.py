@@ -764,6 +764,66 @@ class BackendMvcTestCase(unittest.TestCase):
         finally:
             dispose_engine(sec_db)
 
+    def test_presets_vehicles_zones_and_frequent_faults(self):
+        legal_json = self.client.get('/api/legal').get_json()
+        self.assertTrue(any(c['name'] == 'simulador_pda_theme' for c in legal_json['cookies']))
+
+        # Presets por defecto disponibles para cualquier usuario autenticado
+        init_presets = self.client.get('/api/presets').get_json()
+        self.assertEqual(len(init_presets['frequentFaultIds']), 8)
+
+        # Profesor puede leer /api/presets pero NO sobrescribirlos (solo admin)
+        self.client.post('/api/users', json={
+            'username': 'profe.paco',
+            'displayName': 'Paco Ruiz',
+            'password': 'PacoSegura!2026',
+            'role': 'teacher',
+        }, headers=self._headers())
+        tc = self.app.test_client()
+        l_res = tc.post('/api/auth/login', json={'username': 'profe.paco', 'password': 'PacoSegura!2026'}).get_json()
+        t_code = compute_totp(l_res['setup']['manualKey'].replace(' ', ''), int(time.time() // 30))
+        t_csrf = tc.post('/api/auth/2fa/verify', json={'code': t_code}).get_json()['csrfToken']
+
+        self.assertEqual(tc.get('/api/presets').status_code, 200)
+        self.assertEqual(
+            tc.put('/api/presets', json={'vehicles': ['1234-MNP'], 'zones': ['Centro']}, headers={'X-CSRF-Token': t_csrf}).status_code,
+            403,
+        )
+
+        # Validación de vehículo en PUT /api/presets
+        bad_put = self.client.put('/api/presets', json={'vehicles': ['!'], 'zones': []}, headers=self._headers())
+        self.assertEqual(bad_put.status_code, 400)
+
+        # Admin guarda vehículos y zonas fijas
+        ok_put = self.client.put('/api/presets', json={
+            'vehicles': ['1234-mnp', '5678-klm'],
+            'zones': ['Centro Exámenes', 'Glorietas Norte'],
+        }, headers=self._headers())
+        self.assertEqual(ok_put.status_code, 200)
+        saved_json = ok_put.get_json()
+        self.assertEqual(saved_json['savedVehicles'], ['1234-MNP', '5678-KLM'])
+        self.assertEqual(saved_json['savedZones'], ['Centro Exámenes', 'Glorietas Norte'])
+
+        # Al registrar exámenes con faltas repetidas y nuevas zonas/vehículos, se actualizan sugerencias dinámicas
+        sid = self.client.post('/api/students', json={'name': 'Gómez, Sara'}, headers=self._headers()).get_json()['student']['id']
+        self.client.post('/api/exams', json={
+            'studentId': sid,
+            'date': '2026-12-10',
+            'zone': 'Polígono Sur',
+            'vehicle': '9999-XYZ',
+            'faults': [
+                {'faultId': 75, 'tipo': 'D'},
+                {'faultId': 75, 'tipo': 'D'},
+                {'faultId': 75, 'tipo': 'D'},
+            ],
+            'status': 'finalized',
+        }, headers=self._headers())
+
+        updated_presets = tc.get('/api/presets').get_json()
+        self.assertIn('9999-XYZ', updated_presets['vehicles'])
+        self.assertIn('Polígono Sur', updated_presets['zones'])
+        self.assertEqual(updated_presets['frequentFaultIds'][0], 75)
+
 
 if __name__ == '__main__':
     unittest.main()
